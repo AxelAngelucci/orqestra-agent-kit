@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
+from agent_kit.domain.channel import InboxStatus
 from agent_kit.domain.conversation import Conversation, Message
 from agent_kit.domain.messages import ConversationRef
 
@@ -31,6 +32,10 @@ class ConversationStore(Protocol):
 
     async def list_conversations(self) -> list[Conversation]:
         """List known conversations, for admin views and follow-up scans."""
+        ...
+
+    async def set_status(self, ref: ConversationRef, status: InboxStatus) -> None:
+        """Record who is in control: ``PENDING`` (agent) or ``OPEN`` (human)."""
         ...
 
 

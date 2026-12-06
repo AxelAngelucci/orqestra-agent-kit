@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -274,11 +274,13 @@ class MemoryConversationStore:
 
     async def append_history(self, ref: ConversationRef, messages: Sequence[Message]) -> None:
         conversation = await self.upsert(ref)
-        self.conversations[ref.key] = Conversation(
-            ref=conversation.ref,
-            history=(*conversation.history, *messages),
-            updated_at=NOW,
+        self.conversations[ref.key] = replace(
+            conversation, history=(*conversation.history, *messages), updated_at=NOW
         )
+
+    async def set_status(self, ref: ConversationRef, status: InboxStatus) -> None:
+        conversation = await self.upsert(ref)
+        self.conversations[ref.key] = replace(conversation, status=status, updated_at=NOW)
 
     async def list_conversations(self) -> list[Conversation]:
         return list(self.conversations.values())

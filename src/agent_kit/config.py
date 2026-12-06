@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BeforeValidator, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -179,6 +179,12 @@ class Settings(BaseSettings):
     # --- Business content and follow-ups -----------------------------------
     business_config_dir: str = "config"
     follow_up_schedule_hours: list[int] = Field(default_factory=lambda: [24, 72, 168])
+
+    # --- External MCP servers ---------------------------------------------
+    # JSON list of {name, transport: stdio|http, command?, args?, url?, headers?, env?}.
+    # Their tools join the tools registry as "<server>__<tool>" and go through the
+    # same PRE/POST hooks and permissions as native tools.
+    mcp_servers: list[dict[str, Any]] = Field(default_factory=list)
 
     # --- Admin API ---------------------------------------------------------
     admin_api_token: OptionalSecret = None

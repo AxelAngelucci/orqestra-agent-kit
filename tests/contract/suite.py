@@ -317,6 +317,16 @@ async def check_conversation_store(store: object, ref: ConversationRef) -> None:
     listed = await store.list_conversations()
     assert ref.key in {conversation.ref.key for conversation in listed}
 
+    await store.set_status(ref, InboxStatus.OPEN)
+    opened = await store.get(ref)
+    assert opened is not None and opened.status is InboxStatus.OPEN
+    assert [message.id for message in opened.history] == ["store-1", "store-2", "store-3"], (
+        "set_status must keep the transcript"
+    )
+    await store.set_status(ref, InboxStatus.PENDING)
+    returned = await store.get(ref)
+    assert returned is not None and returned.status is InboxStatus.PENDING
+
 
 async def check_queue(queue: object, refs: Sequence[ConversationRef]) -> None:
     """Verify enqueue/dequeue_batch grouping, ack and requeue on a ``Queue``."""

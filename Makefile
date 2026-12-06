@@ -4,13 +4,16 @@ RUFF := uv run ruff
 MYPY := uv run mypy src
 COMPOSE := docker compose -f deploy/docker-compose.yml
 
-.PHONY: help install test lint typecheck format run-api run-worker compose-up compose-down
+.PHONY: help install env test lint typecheck format run-api run-worker compose-up compose-down
 
 help: ## Show the available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
 
 install: ## Install dependencies and the project (uv sync)
 	uv sync
+
+env: ## Create .env from config/env.example (never overwrites an existing .env)
+	@test -f .env && echo ".env already exists, leaving it untouched" || cp config/env.example .env
 
 test: ## Run the test suite
 	$(PYTEST)
