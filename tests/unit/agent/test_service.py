@@ -394,6 +394,67 @@ async def test_resume_rejected_approval_hands_the_conversation_to_a_human() -> N
     assert errors and errors[0].data["code"] == "approval_rejected"
 
 
+async def test_resume_rejected_approval_touches_every_handoff_effect() -> None:
+    crm = MemoryCRM()
+    await crm.upsert_contact(contact(name="Ana"))
+    inbox = MemoryInbox()
+    ports = make_ports(crm=crm, inbox=inbox)
+    service, _, _ = build_service(ports=ports)
+    await ports.approvals.create(
+        Approval(
+            id="approval-1",
+            conversation=ref(),
+            tool="erp_create_quote",
+            args={"total": 9000},
+        )
+    )
+    await ports.approvals.decide("approval-1", "rejected", "ana")
+
+    result = await service.resume_approval("approval-1")
+
+    assert result.status is InboxStatus.OPEN
+    assert ports.store.conversations[ref().key].status is InboxStatus.OPEN
+    assert inbox.statuses[ref().key] is InboxStatus.OPEN
+    assert inbox.notes and "rejected" in inbox.notes[0][1]
+    assert "ana" in inbox.notes[0][1]
+    assert "erp_create_quote" in inbox.notes[0][1]
+    assert "handoff" in inbox.labels[ref().key]
+    assert inbox.notifications
+    summary = inbox.notifications[0][1]
+    assert "Approval rejected by ana" in summary.wants
+    assert "erp_create_quote" in summary.wants and "9000" in summary.wants
+    assert ports.notifier.notifications
+    assert crm.notes["contact-1"]
+    assert events_of(result, AuditEventType.HANDOFF)
+
+
+async def test_resume_approved_call_that_fails_also_hands_off() -> None:
+    async def failing_runner(context: Any, args: Any) -> dict[str, Any]:
+        del context, args
+        raise RuntimeError("erp exploded")
+
+    failing = ToolSpec(name="flaky_tool", description="", args_schema=None, runner=failing_runner)
+    crm = MemoryCRM()
+    await crm.upsert_contact(contact(name="Ana"))
+    inbox = MemoryInbox()
+    ports = make_ports(crm=crm, inbox=inbox)
+    service, _, _ = build_service(ports=ports, registry=ToolRegistry([failing]))
+    await ports.approvals.create(Approval(id="approval-1", conversation=ref(), tool="flaky_tool"))
+    await ports.approvals.decide("approval-1", "approved", "supervisor")
+
+    result = await service.resume_approval("approval-1")
+
+    assert result.status is InboxStatus.OPEN
+    assert ports.store.conversations[ref().key].status is InboxStatus.OPEN
+    assert inbox.notes and "failed" in inbox.notes[0][1].lower()
+    assert "supervisor" in inbox.notes[0][1]
+    assert "flaky_tool" in inbox.notes[0][1]
+    assert inbox.notifications
+    assert ports.notifier.notifications
+    assert crm.notes["contact-1"]
+    assert events_of(result, AuditEventType.HANDOFF)
+
+
 async def test_build_agent_service_loads_business_content_and_policy() -> None:
     service = build_agent_service(Settings(business_config_dir="config"), make_ports())
 
@@ -464,3 +525,28 @@ async def test_follow_up_job_uses_the_due_date_when_the_payload_has_no_schedule(
 
     assert result.reply is None
     assert [event for event in result.events if event.data.get("reason") == "customer_replied"]
+
+
+async def test_follow_up_with_a_naive_scheduled_at_assumes_utc() -> None:
+    ports = make_ports()
+    service, _, _ = build_service(ports=ports)
+    await ports.store.append_history(
+        ref(), [inbound("sigo interesado", at=NOW + timedelta(minutes=5))]
+    )
+    job = follow_up_job(payload={"step_hours": 24, "scheduled_at": "2026-01-15T12:00:00"})
+
+    result = await service.handle_job(job)
+
+    assert result.reply is None
+    assert [event for event in result.events if event.data.get("reason") == "customer_replied"]
+
+
+async def test_follow_up_with_a_naive_scheduled_at_before_the_reply_is_sent() -> None:
+    ports = make_ports()
+    service, _, _ = build_service(ports=ports)
+    await ports.store.append_history(ref(), [inbound("hola", at=NOW + timedelta(minutes=5))])
+    job = follow_up_job(payload={"step_hours": 24, "scheduled_at": "2026-01-15T12:10:00"})
+
+    result = await service.handle_job(job)
+
+    assert result.reply is not None

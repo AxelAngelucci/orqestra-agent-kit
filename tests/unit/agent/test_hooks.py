@@ -12,7 +12,7 @@ from tests.unit.agent.support import make_ports, ref
 from agent_kit.agent.hooks import Hooks
 from agent_kit.agent.permissions import Allowed, Blocked, NeedsApproval, PermissionPolicy
 from agent_kit.agent.tools import ToolContext, ToolRegistry, ToolSpec, build_tool_registry
-from agent_kit.domain import AuditEventType, ToolStatus
+from agent_kit.domain import Approval, ApprovalStatus, AuditEventType, ToolStatus
 from agent_kit.observability.recorder import AuditRecorder
 
 NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
@@ -227,13 +227,71 @@ async def test_tool_not_mentioned_in_the_policy_is_never_executed_by_mcp_names()
     assert spy.calls == []
 
 
-async def test_execute_approved_skips_the_policy_gate_but_still_audits() -> None:
+def approval_for(tool: str, args: dict[str, Any] | None = None) -> Approval:
+    return Approval(
+        id="approval-1",
+        conversation=ref(),
+        tool=tool,
+        args=dict(args or {}),
+        status=ApprovalStatus.APPROVED,
+        decided_by="supervisor",
+    )
+
+
+async def test_execute_approved_skips_the_threshold_gate_but_still_audits() -> None:
     spy = Spy()
     audit = MemoryAuditLog()
     hooks = build_hooks(spy_registry(spy, name="erp_create_quote"), audit=audit)
 
-    record = await hooks.execute_approved("erp_create_quote", {"total": 9000}, conversation=ref())
+    record = await hooks.execute_approved(
+        "erp_create_quote",
+        {"total": 9000},
+        approval=approval_for("erp_create_quote", {"total": 9000}),
+        conversation=ref(),
+    )
 
     assert record.status is ToolStatus.OK
     assert spy.calls == [{"total": 9000}]
     assert [event.type for event in audit.events] == [AuditEventType.TOOL_CALL]
+
+
+async def test_execute_approved_refuses_a_tool_the_policy_blocks() -> None:
+    spy = Spy()
+    hooks = build_hooks(spy_registry(spy, name="docs__delete_page"))
+
+    record = await hooks.execute_approved(
+        "docs__delete_page",
+        {},
+        approval=approval_for("docs__delete_page"),
+        conversation=ref(),
+    )
+
+    assert record.status is ToolStatus.BLOCKED
+    assert spy.calls == []
+    assert record.error is not None
+
+
+async def test_execute_approved_still_validates_the_tool_schema() -> None:
+    hooks = build_hooks()
+
+    record = await hooks.execute_approved(
+        "erp_stock", {}, approval=approval_for("erp_stock"), conversation=ref()
+    )
+
+    assert record.status is ToolStatus.BLOCKED
+    assert record.error is not None and "product" in record.error
+
+
+async def test_execute_approved_rejects_an_approval_for_another_call() -> None:
+    spy = Spy()
+    hooks = build_hooks(spy_registry(spy))
+
+    with pytest.raises(ValueError, match="approval"):
+        await hooks.execute_approved(
+            "erp_stock",
+            {"product": "camioneta"},
+            approval=approval_for("erp_create_quote", {"total": 9000}),
+            conversation=ref(),
+        )
+
+    assert spy.calls == []

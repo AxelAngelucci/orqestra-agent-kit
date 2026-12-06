@@ -12,7 +12,9 @@ blocked: [erp_delete_*]                  # exact names or fnmatch patterns
 
 Anything not named by the policy is blocked: deny by default. MCP tools are matched
 by their registered ``<server>__<tool>`` name, which is why the hooks and the policy
-do not need to know where a tool came from.
+do not need to know where a tool came from. A pattern without ``__`` never matches
+an MCP name: ``crm_*`` covers ``crm_add_note`` but not ``crm__delete_all``. Trust a
+whole MCP server explicitly with a pattern such as ``docs__*``.
 """
 
 from __future__ import annotations
@@ -164,13 +166,24 @@ class PermissionPolicy:
 
     def _gate_for(self, tool: str) -> Mapping[str, Decimal] | None:
         for name, gate in self.approval_required.items():
-            if fnmatchcase(tool, name):
+            if _pattern_matches(tool, name):
                 return gate
         return None
 
     @staticmethod
     def _matches(tool: str, patterns: tuple[str, ...]) -> bool:
-        return any(fnmatchcase(tool, pattern) for pattern in patterns)
+        return any(_pattern_matches(tool, pattern) for pattern in patterns)
+
+
+def _pattern_matches(tool: str, pattern: str) -> bool:
+    """Match ``tool`` against one policy pattern.
+
+    MCP tool names carry ``<server>__<tool>``; a pattern without the ``__`` separator
+    would silently whitelist (or block) a whole server, so it never matches them.
+    """
+    if "__" in tool and "__" not in pattern:
+        return False
+    return fnmatchcase(tool, pattern)
 
 
 __all__ = ["Allowed", "Blocked", "NeedsApproval", "PermissionPolicy", "PreVerdict"]

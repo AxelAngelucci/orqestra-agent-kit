@@ -7,7 +7,16 @@
 #
 # Deny by default: a tool that matches no section is blocked. MCP tools are matched by
 # their registered name, `<server>__<tool>`, so add a pattern such as
-# `docs__*` when you trust a whole MCP server.
+# `docs__*` when you trust a whole MCP server. A pattern without `__` never matches
+# an MCP name: `crm_*` covers `crm_add_note` but not `crm__delete_all`.
+#
+# Explicit MCP examples (uncomment and adapt to the servers you connect):
+#   auto:
+#     - docs__search          # one tool of the docs server
+#     - docs__*               # every tool of a trusted server
+#   blocked:
+#     - "*__delete_*"         # destructive tools on any MCP server
+#     - crm__delete_all       # one dangerous tool on one server
 
 auto:
   - crm_*
@@ -31,4 +40,5 @@ approval_required:
 
 blocked:
   - erp_delete_*
-  - "*.delete_*"
+  # Explicit MCP deny: a bare `*.delete_*` pattern never matches `server__tool` names.
+  - "*__delete_*"

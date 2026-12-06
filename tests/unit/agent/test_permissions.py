@@ -72,6 +72,34 @@ def test_mcp_tool_names_honour_the_policy() -> None:
     assert isinstance(verdict, Blocked)
 
 
+def test_prefix_pattern_does_not_match_an_mcp_tool_name() -> None:
+    policy = PermissionPolicy(auto=("crm_*",))
+
+    assert isinstance(policy.evaluate("crm_add_note", {}), Allowed)
+    assert isinstance(policy.evaluate("crm__delete_all", {}), Blocked)
+
+
+def test_explicit_mcp_server_pattern_matches_its_tools() -> None:
+    policy = PermissionPolicy(auto=("crm_*", "crm__*"))
+
+    assert isinstance(policy.evaluate("crm__delete_all", {}), Allowed)
+
+
+def test_approval_gate_pattern_does_not_match_an_mcp_tool_name() -> None:
+    policy = PermissionPolicy(approval_required={"erp_*": {"total": 100}})
+
+    assert isinstance(policy.evaluate("erp_create_quote", {"total": 500}), NeedsApproval)
+    assert isinstance(policy.evaluate("erp__create_quote", {"total": 500}), Blocked)
+
+
+def test_shipped_config_blocks_dangerous_mcp_tools() -> None:
+    policy = PermissionPolicy.from_yaml(Path("config/permissions.yaml"))
+
+    assert isinstance(policy.evaluate("crm__delete_all", {}), Blocked)
+    assert isinstance(policy.evaluate("docs__search", {}), Blocked)
+    assert isinstance(policy.evaluate("crm_add_note", {}), Allowed)
+
+
 def test_from_yaml_reads_the_documented_schema(tmp_path: Path) -> None:
     path = tmp_path / "permissions.yaml"
     path.write_text(

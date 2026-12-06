@@ -20,7 +20,7 @@ from agent_kit.agent.permissions import (
     PreVerdict,
 )
 from agent_kit.agent.tools import ToolContext, ToolError, ToolRegistry
-from agent_kit.domain import ConversationRef, ToolCallRecord, ToolStatus
+from agent_kit.domain import Approval, ConversationRef, ToolCallRecord, ToolStatus
 from agent_kit.observability.events import error_event, tool_call_event
 from agent_kit.observability.recorder import AuditRecorder, current_recorder, peek_recorder
 
@@ -108,24 +108,59 @@ class Hooks:
             )
         if not isinstance(verdict, Allowed):  # pragma: no cover - exhaustive union guard
             raise AssertionError(f"unexpected pre verdict: {verdict!r}")
-        return await self.execute_approved(tool, args, context=context, conversation=target)
+        return await self._invoke(tool, dict(args or {}), context, target)
 
     async def execute_approved(
         self,
         tool: str,
         args: Mapping[str, Any] | None = None,
         *,
+        approval: Approval,
         context: ToolContext | None = None,
         conversation: ConversationRef | None = None,
     ) -> ToolCallRecord:
-        """Run a tool a human already approved: the policy gate is skipped, POST still runs."""
+        """Run a tool a human approved: only the threshold (approval) gate is skipped.
+
+        The tool must still exist, its schema must accept ``args`` and the current
+        policy must not block it. ``approval`` proves which call a human reviewed.
+
+        Raises:
+            ValueError: when ``approval`` was issued for a different tool or arguments.
+        """
         target = conversation or (context.conversation if context is not None else None)
+        call_args = dict(args or {})
+        if approval.tool != tool or dict(approval.args) != call_args:
+            raise ValueError(
+                f"approval {approval.id} covers {approval.tool} {dict(approval.args)}, "
+                f"not {tool} {call_args}"
+            )
+        verdict: PreVerdict = self.run_pre(tool, call_args)
+        if isinstance(verdict, Blocked):
+            return await self.run_post(
+                tool,
+                call_args,
+                None,
+                0,
+                conversation=target,
+                status=ToolStatus.BLOCKED,
+                error=verdict.reason,
+            )
+        return await self._invoke(tool, call_args, context, target)
+
+    async def _invoke(
+        self,
+        tool: str,
+        args: Mapping[str, Any],
+        context: ToolContext | None,
+        conversation: ConversationRef | None,
+    ) -> ToolCallRecord:
+        """Run a validated tool call and audit it with the POST hook."""
         started = time.perf_counter()
         try:
             result = await self.tools.run(tool, args, context=context)
         except ToolError as exc:
             return await self.run_post(
-                tool, args, None, _elapsed_ms(started), conversation=target, error=str(exc)
+                tool, args, None, _elapsed_ms(started), conversation=conversation, error=str(exc)
             )
         except Exception as exc:
             return await self.run_post(
@@ -133,10 +168,12 @@ class Hooks:
                 args,
                 None,
                 _elapsed_ms(started),
-                conversation=target,
+                conversation=conversation,
                 error=f"{tool} failed: {exc}",
             )
-        return await self.run_post(tool, args, result, _elapsed_ms(started), conversation=target)
+        return await self.run_post(
+            tool, args, result, _elapsed_ms(started), conversation=conversation
+        )
 
 
 def _status(status: ToolStatus | None, error: str | None) -> ToolStatus:

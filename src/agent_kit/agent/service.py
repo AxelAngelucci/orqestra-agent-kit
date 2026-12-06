@@ -9,7 +9,7 @@ the reply and to audit the run.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -216,6 +216,10 @@ class AgentService:
             conversation = approval.conversation
             await recorder.record(approval_event(conversation, approval))
 
+            stored = await self.ports.store.upsert(conversation)
+            state: Estado = _initial_state(conversation, list(stored.history))
+            state["contact"] = await self.ports.crm.find_contact(conversation.customer_id)
+
             if approval.status is ApprovalStatus.REJECTED:
                 await recorder.record(
                     error_event(
@@ -225,21 +229,24 @@ class AgentService:
                         code="approval_rejected",
                     )
                 )
-                await self.ports.store.set_status(conversation, InboxStatus.OPEN)
+                summary = self._approval_handoff(state, approval, outcome="rejected")
+                await self._hand_off(state, summary, summary.labels, "approval_rejected")
                 return HandleResult(events=list(recorder.events), status=InboxStatus.OPEN)
 
             record = await self.hooks.execute_approved(
                 approval.tool,
                 approval.args,
+                approval=approval,
                 context=ToolContext(conversation=conversation),
                 conversation=conversation,
             )
             if record.status is not ToolStatus.OK:
-                await self.ports.store.set_status(conversation, InboxStatus.OPEN)
+                summary = self._approval_handoff(
+                    state, approval, outcome="failed", detail=record.error or ""
+                )
+                await self._hand_off(state, summary, summary.labels, "approval_failed")
                 return HandleResult(events=list(recorder.events), status=InboxStatus.OPEN)
 
-            stored = await self.ports.store.upsert(conversation)
-            state: Estado = _initial_state(conversation, list(stored.history))
             state["tool_call"] = record
             state["tool_result"] = record.result if isinstance(record.result, dict) else None
             reply_text = ""
@@ -373,19 +380,36 @@ class AgentService:
         recorder = current_recorder()
         async with recorder.measure(conversation=conversation, node="persona"):
             summary = state.get("handoff") or self._handoff_summary(state, reason="requested")
-            note = _handoff_note(summary)
-            await self.ports.store.set_status(conversation, InboxStatus.OPEN)
-            inbox = self.ports.inbox
-            if inbox is not None:
-                await inbox.set_status(conversation, InboxStatus.OPEN)
-                await inbox.add_private_note(conversation, note)
-                await inbox.add_labels(conversation, summary.labels)
-                await inbox.notify_human(conversation, summary)
-            await self.ports.notifier.notify(self._human_recipient(), note)
-            await self._record_handoff_in_crm(state, note)
-            await recorder.record(handoff_event(conversation, summary))
+            reason = summary.labels[1] if len(summary.labels) > 1 else "requested"
+            await self._hand_off(state, summary, summary.labels, reason)
             reply = state.get("reply") or str(self.business.extra.get("handoff_message") or "")
         return {"handoff": summary, "reply": reply or None}
+
+    async def _hand_off(
+        self,
+        state: Estado,
+        summary: HandoffSummary,
+        labels: Sequence[str],
+        reason: str,
+    ) -> None:
+        """Apply every S7 handoff effect, shared by ``persona`` and approval resumes.
+
+        Store and inbox go ``OPEN``, the inbox gets a private note, the labels and a
+        human notification, the notifier and the CRM are told, and a ``handoff`` audit
+        event records why it happened.
+        """
+        conversation = state["conversation"]
+        note = _handoff_note(summary, reason)
+        await self.ports.store.set_status(conversation, InboxStatus.OPEN)
+        inbox = self.ports.inbox
+        if inbox is not None:
+            await inbox.set_status(conversation, InboxStatus.OPEN)
+            await inbox.add_private_note(conversation, note)
+            await inbox.add_labels(conversation, labels)
+            await inbox.notify_human(conversation, summary)
+        await self.ports.notifier.notify(self._human_recipient(), note)
+        await self._record_handoff_in_crm(state, note)
+        await current_recorder().record(handoff_event(conversation, summary))
 
     # --- helpers ----------------------------------------------------------
 
@@ -439,6 +463,22 @@ class AgentService:
             suggested_next_step=str(self.business.extra.get("handoff_next_step") or ""),
             labels=labels,
         )
+
+    def _approval_handoff(
+        self,
+        state: Estado,
+        approval: Approval,
+        *,
+        outcome: str,
+        detail: str = "",
+    ) -> HandoffSummary:
+        """Summarise a rejected or failed approved call for the human taking over."""
+        decided_by = approval.decided_by or "unknown"
+        summary = self._handoff_summary(state, reason=f"approval_{outcome}", detail=detail)
+        wants = (
+            f"Approval {outcome} by {decided_by}: {approval.tool} called with {approval.args or {}}"
+        )
+        return replace(summary, wants=wants)
 
     def _human_recipient(self) -> str:
         return str(self.business.extra.get("handoff_recipient") or "human-inbox")
@@ -511,7 +551,7 @@ def _handoff_command(record: ToolCallRecord, summary: HandoffSummary) -> Command
     )
 
 
-def _handoff_note(summary: HandoffSummary) -> str:
+def _handoff_note(summary: HandoffSummary, reason: str = "") -> str:
     lines = [f"{summary.who} | {summary.stage_and_score}", f"Wants: {summary.wants}"]
     if summary.requested:
         lines.append(f"Requested: {'; '.join(summary.requested)}")
@@ -519,6 +559,8 @@ def _handoff_note(summary: HandoffSummary) -> str:
         lines.append(f"Offered: {'; '.join(summary.offered)}")
     if summary.suggested_next_step:
         lines.append(f"Next step: {summary.suggested_next_step}")
+    if reason:
+        lines.append(f"Reason: {reason}")
     return "\n".join(line for line in lines if line.strip())
 
 
@@ -539,9 +581,11 @@ def _scheduled_at(job: ScheduledJob) -> datetime:
     raw = job.payload.get("scheduled_at")
     if isinstance(raw, str):
         try:
-            return datetime.fromisoformat(raw)
+            parsed = datetime.fromisoformat(raw)
         except ValueError:
             pass
+        else:
+            return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
     return job.due
 
 
