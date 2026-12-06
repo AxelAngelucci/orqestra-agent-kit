@@ -1,0 +1,30 @@
+# Demo ERP catalogue used by the in-memory adapter (ERP_ADAPTER=memory).
+# MemoryERP() reads this file and falls back to the identical copy embedded in
+# agent_kit.adapters.erp.memory when it is missing (the container may ship without
+# the config directory). Money is quoted so it stays an exact decimal string.
+currency: USD
+products:
+  - id: sedan-comfort
+    name: Sedan Comfort 1.6
+    stock: 3
+    price: "21500.00"
+  - id: suv-family
+    name: SUV Familiar 2.0
+    stock: 1
+    price: "32900.00"
+  - id: pickup-work
+    name: Pickup Work 4x4
+    stock: 0
+    price: "28400.00"
+orders:
+  - id: order-1001
+    status: in_transit
+    updated_at: "2026-01-10T15:30:00+00:00"
+  - id: order-1002
+    status: delivered
+    updated_at: "2025-12-20T10:00:00+00:00"
+balances:
+  - customer_id: cust-1001
+    amount: "1250.50"
+  - customer_id: cust-1002
+    amount: "0.00"

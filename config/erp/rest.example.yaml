@@ -1,0 +1,72 @@
+# Generic REST/OpenAPI ERP mapping (ERP_ADAPTER=rest).
+#
+# Copy this file, adjust `base_url`, the paths and the response paths to your ERP
+# and point ERP_CONFIG_PATH at it. No code changes are needed to support another
+# ERP: RestERP (src/agent_kit/adapters/erp/rest.py) reads this file.
+#
+# Per endpoint:
+#   path                path with {placeholders} filled from the call arguments
+#   method              GET | POST | PUT | PATCH
+#   params              query parameters; "{field}" takes a call argument, anything
+#                       else is sent literally
+#   body                JSON body for POST/PUT/PATCH; "{field}" keeps the argument
+#                       type when it is the whole value
+#   response_json_path  dotted path to the value in the answer (lists use indexes)
+#   currency_json_path  optional dotted path to the answer currency
+#   response_map        extra fields by dotted path (status, updated_at)
+#
+# Call arguments available as placeholders: product, order_id, customer_id,
+# quantity, notes.
+base_url: https://erp.example.com/api/v1
+currency: USD
+auth:
+  # The API key is sent as "<prefix><key>" in this header.
+  header: X-API-Key
+  prefix: ""
+headers:
+  Accept: application/json
+endpoints:
+  stock:
+    path: /products/{product}/stock
+    method: GET
+    params:
+      warehouse: main
+    response_json_path: data.quantity
+  price:
+    path: /products/{product}/price
+    method: GET
+    response_json_path: data.amount
+    currency_json_path: data.currency
+  order_status:
+    path: /orders/{order_id}
+    method: GET
+    response_json_path: data.status
+    response_map:
+      updated_at: data.updated_at
+  balance:
+    path: /customers/{customer_id}/balance
+    method: GET
+    response_json_path: data.amount
+    currency_json_path: data.currency
+  create_quote:
+    path: /quotes
+    method: POST
+    body:
+      product_id: "{product}"
+      quantity: "{quantity}"
+      customer_id: "{customer_id}"
+      notes: "{notes}"
+    response_json_path: data.id
+    response_map:
+      status: data.status
+  create_order:
+    path: /orders
+    method: POST
+    body:
+      product_id: "{product}"
+      quantity: "{quantity}"
+      customer_id: "{customer_id}"
+      notes: "{notes}"
+    response_json_path: data.id
+    response_map:
+      status: data.status
