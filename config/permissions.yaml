@@ -1,0 +1,34 @@
+# Tool permissions for the agent (see `agent_kit.agent.permissions`).
+#
+#   auto:              tool names or fnmatch patterns the agent runs on its own
+#   approval_required: tool -> {parameter: max_value}; above the value a human must
+#                      approve the call through /admin/approvals
+#   blocked:           tool names or patterns the agent must never run
+#
+# Deny by default: a tool that matches no section is blocked. MCP tools are matched by
+# their registered name, `<server>__<tool>`, so add a pattern such as
+# `docs__*` when you trust a whole MCP server.
+
+auto:
+  - crm_*
+  - erp_stock
+  - erp_price
+  - erp_order_status
+  - erp_balance
+  - calendar_free_slots
+  - calendar_reserve
+  - calendar_reschedule
+  - calendar_cancel
+  - kb_search
+  - inbox_add_private_note
+  - inbox_add_labels
+
+approval_required:
+  erp_create_quote:
+    total: 5000
+  erp_create_order:
+    total: 5000
+
+blocked:
+  - erp_delete_*
+  - "*.delete_*"
