@@ -1,0 +1,19 @@
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    # Spanish business content and docstrings may legitimately contain non-ASCII characters.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[lint.isort]
+known-first-party = ["agent_kit"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
