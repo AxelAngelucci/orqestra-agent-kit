@@ -36,6 +36,8 @@ from tests.unit.adapters.test_channels_whatsapp_meta import (
 from agent_kit.adapters.channels.email_imap.gateway import EmailIMAPGateway
 from agent_kit.adapters.channels.sms_twilio.gateway import TwilioSMSGateway
 from agent_kit.adapters.channels.whatsapp_meta.gateway import MetaWhatsAppGateway
+from agent_kit.adapters.inbox.chatwoot.client import ChatwootClient
+from agent_kit.adapters.inbox.chatwoot.gateway import ChatwootWhatsAppGateway
 from agent_kit.config import Settings
 from agent_kit.domain import (
     Approval,
@@ -118,6 +120,71 @@ def build_gateways() -> dict[Channel, Any]:
             from_address="ventas@concesionaria.example",
         ),
     }
+
+
+def chatwoot_gateway() -> ChatwootWhatsAppGateway:
+    """Chatwoot WhatsApp gateway wired to a placeholder HTTP client."""
+    client = ChatwootClient(
+        "https://chatwoot.example.com",
+        "api-token",
+        1,
+        http=UnusedHTTP(),  # type: ignore[arg-type]
+    )
+    return ChatwootWhatsAppGateway(
+        client,
+        MemoryConversationStore(),
+        channel_account_id="inbox-3",
+        secret="chatwoot-webhook-secret",
+    )
+
+
+async def raw_request(
+    app: Any,
+    method: str,
+    path: str,
+    headers: list[tuple[bytes, bytes]],
+    body: bytes = b"",
+) -> tuple[int, bytes]:
+    """Drive the ASGI app directly with raw header bytes.
+
+    ``TestClient`` re-encodes header values as ASCII and silently drops every
+    non-ASCII character, so an authenticity probe must hand the application the exact
+    bytes a hostile client puts on the wire.
+    """
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"testserver"), *headers],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+    }
+    sent = False
+    status = 0
+    payload = b""
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        if sent:
+            return {"type": "http.disconnect"}
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal status, payload
+        if message["type"] == "http.response.start":
+            status = int(message["status"])
+        elif message["type"] == "http.response.body":
+            payload += message.get("body", b"")
+
+    await app(scope, receive, send)
+    return status, payload
 
 
 def build_ports(
@@ -574,3 +641,45 @@ def test_webhook_payload_keeps_meta_json_envelope() -> None:
     # The gateway must forward the exact bytes; a JSON round-trip would break the HMAC.
     body = webhook_body(text_message())
     assert json.loads(body)["object"] == "whatsapp_business_account"
+
+
+class TestRawHeaderRobustness:
+    """Non-ASCII header bytes must drop or reject the request, never answer ``500``."""
+
+    async def test_non_ascii_twilio_signature_is_dropped(self) -> None:
+        ports = build_ports()
+        app = build_app(make_settings(), ports, None)
+        body = b"From=%2B15551112222&Body=hola&MessageSid=SM1&To=%2B15550000000"
+
+        status, payload = await raw_request(
+            app, "POST", "/webhooks/sms", [(b"x-twilio-signature", b"sha256=\xc3\xbc")], body
+        )
+
+        assert status == 200
+        assert payload == b'{"status":"ok"}'
+        assert ports.queue.pending == {}
+
+    async def test_non_ascii_chatwoot_signature_is_dropped(self) -> None:
+        ports = build_ports(channels={Channel.WHATSAPP: chatwoot_gateway()})
+        app = build_app(make_settings(), ports, None)
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"x-chatwoot-signature", b"sha256=\xc3\xbc"),
+            (b"x-chatwoot-timestamp", b"1768478400"),
+        ]
+
+        status, payload = await raw_request(app, "POST", "/webhooks/whatsapp", headers, b"{}")
+
+        assert status == 200
+        assert payload == b""
+        assert ports.queue.pending == {}
+
+    async def test_non_ascii_admin_bearer_token_is_unauthorized(self) -> None:
+        settings = make_settings(admin_api_token=TOKEN)
+        app = build_app(settings, build_ports(), None)
+
+        status, _ = await raw_request(
+            app, "GET", "/admin/approvals/approval-1", [(b"authorization", b"Bearer \xc3\xbc")]
+        )
+
+        assert status == 401

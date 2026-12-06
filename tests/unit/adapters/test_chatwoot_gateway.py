@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
@@ -36,6 +37,11 @@ def sign(body: bytes, secret: str = SECRET) -> dict[str, str]:
     return {SIGNATURE_HEADER: f"sha256={digest}", TIMESTAMP_HEADER: TIMESTAMP}
 
 
+def fresh() -> float:
+    """Clock of a delivery that arrived immediately after Chatwoot signed it."""
+    return float(TIMESTAMP)
+
+
 def webhook(**overrides: object) -> bytes:
     """Build a ``message_created`` webhook body for the WhatsApp inbox."""
     body: dict[str, object] = {
@@ -58,6 +64,7 @@ def webhook(**overrides: object) -> bytes:
 
 def make_gateway(
     store: MemoryConversationStore | None = None,
+    clock: Callable[[], float] = fresh,
 ) -> ChatwootWhatsAppGateway:
     client = ChatwootClient(BASE_URL, API_TOKEN, ACCOUNT_ID, http=httpx.AsyncClient())
     return ChatwootWhatsAppGateway(
@@ -65,6 +72,7 @@ def make_gateway(
         store if store is not None else MemoryConversationStore(),
         channel_account_id="inbox-3",
         secret=SECRET,
+        clock=clock,
     )
 
 
@@ -146,6 +154,25 @@ async def test_parse_inbound_rejects_a_missing_signature() -> None:
 
     with pytest.raises(InvalidSignatureError):
         await gateway.parse_inbound(body, sign(body, secret="wrong-secret"))
+    await gateway.client.aclose()
+
+
+async def test_parse_inbound_rejects_a_delivery_without_a_timestamp() -> None:
+    gateway = make_gateway()
+    body = webhook()
+    headers = {SIGNATURE_HEADER: sign(body)[SIGNATURE_HEADER]}
+
+    with pytest.raises(InvalidSignatureError):
+        await gateway.parse_inbound(body, headers)
+    await gateway.client.aclose()
+
+
+async def test_parse_inbound_rejects_a_stale_delivery() -> None:
+    gateway = make_gateway(clock=lambda: float(TIMESTAMP) + 301)
+    body = webhook()
+
+    with pytest.raises(InvalidSignatureError):
+        await gateway.parse_inbound(body, sign(body))
     await gateway.client.aclose()
 
 

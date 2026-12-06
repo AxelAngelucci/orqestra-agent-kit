@@ -70,9 +70,13 @@ async def require_admin(request: Request) -> None:
     settings: Settings = request.app.state.settings
     if settings.admin_api_token is None:
         raise HTTPException(status_code=404, detail="admin API is disabled")
-    expected = settings.admin_api_token.get_secret_value()
+    expected = settings.admin_api_token.get_secret_value().encode("utf-8")
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(token.strip(), expected):
+    # Compare bytes: ``compare_digest`` raises on non-ASCII ``str`` operands, and a
+    # non-ASCII header must be a rejection, not a server error.
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        token.strip().encode("utf-8"), expected
+    ):
         raise HTTPException(
             status_code=401,
             detail="invalid admin token",

@@ -62,6 +62,17 @@ async def gateway(http: httpx.AsyncClient) -> TwilioSMSGateway:
     )
 
 
+def gateway_for(webhook_url: str, http: httpx.AsyncClient) -> TwilioSMSGateway:
+    """Build a gateway whose configured public webhook URL varies."""
+    return TwilioSMSGateway(
+        account_sid=ACCOUNT_SID,
+        auth_token=AUTH_TOKEN,
+        phone_number=PHONE_NUMBER,
+        webhook_url=webhook_url,
+        http=http,
+    )
+
+
 class TestSignature:
     def test_known_signature_matches_the_documented_algorithm(self) -> None:
         # Pins the implementation to Twilio's published algorithm: URL + sorted params.
@@ -139,6 +150,77 @@ class TestParseInbound:
         headers = {"x-twilio-signature": twilio_signature(WEBHOOK_URL, {})}
 
         assert await gateway.parse_inbound(body, headers) is None
+
+    async def test_accepts_the_signature_of_the_same_url_with_the_default_port(
+        self, http: httpx.AsyncClient
+    ) -> None:
+        # Twilio signs the URL it called, which may or may not carry the default port.
+        body = form_body(KNOWN_PARAMS)
+        signed_with_port = twilio_signature(
+            "https://agent.example.com:443/webhooks/sms", KNOWN_PARAMS
+        )
+
+        assert (
+            await gateway_for(WEBHOOK_URL, http).parse_inbound(
+                body, {"x-twilio-signature": signed_with_port}
+            )
+            is not None
+        )
+        assert (
+            await gateway_for("https://agent.example.com:443/webhooks/sms", http).parse_inbound(
+                body, {"x-twilio-signature": KNOWN_SIGNATURE}
+            )
+            is not None
+        )
+
+    async def test_accepts_the_default_http_port_variant(self, http: httpx.AsyncClient) -> None:
+        plain = "http://agent.example.com/webhooks/sms"
+        body = form_body(KNOWN_PARAMS)
+        signed_with_port = twilio_signature(
+            "http://agent.example.com:80/webhooks/sms", KNOWN_PARAMS
+        )
+
+        assert (
+            await gateway_for(plain, http).parse_inbound(
+                body, {"x-twilio-signature": signed_with_port}
+            )
+            is not None
+        )
+        assert (
+            await gateway_for("http://agent.example.com:80/webhooks/sms", http).parse_inbound(
+                body, {"x-twilio-signature": twilio_signature(plain, KNOWN_PARAMS)}
+            )
+            is not None
+        )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://agent.example.com:8443/webhooks/sms",
+            "https://agent.example.com:80/webhooks/sms",
+            "http://agent.example.com:443/webhooks/sms",
+            "https://agent.example.com/webhooks/other",
+            "https://attacker.example.com/webhooks/sms",
+        ],
+    )
+    async def test_rejects_every_other_url_variant(
+        self, gateway: TwilioSMSGateway, url: str
+    ) -> None:
+        body = form_body(KNOWN_PARAMS)
+        headers = {"x-twilio-signature": twilio_signature(url, KNOWN_PARAMS)}
+
+        assert await gateway.parse_inbound(body, headers) is None
+
+    async def test_ignores_a_non_ascii_signature_header_without_raising(
+        self, gateway: TwilioSMSGateway
+    ) -> None:
+        body = form_body(KNOWN_PARAMS)
+
+        assert await gateway.parse_inbound(body, {"x-twilio-signature": "\u00fc"}) is None
+        assert (
+            await gateway.parse_inbound(body, {"x-twilio-signature": KNOWN_SIGNATURE + "\u00fc"})
+            is None
+        )
 
 
 class TestSend:

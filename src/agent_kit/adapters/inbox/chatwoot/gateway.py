@@ -8,6 +8,8 @@ once a human opens the conversation) and sends replies back through the REST API
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from agent_kit.adapters.inbox.chatwoot.client import ChatwootClient
@@ -52,6 +54,7 @@ class ChatwootWhatsAppGateway:
             (it is part of the conversation key).
         secret: webhook secret; every delivery is verified against it.
         ref_resolver: optional custom mapping (defaults to a phone-keyed resolver).
+        clock: wall clock in epoch seconds, used for the delivery freshness window.
     """
 
     client: ChatwootClient
@@ -59,6 +62,7 @@ class ChatwootWhatsAppGateway:
     channel_account_id: str
     secret: str
     ref_resolver: ChatwootRefResolver | None = None
+    clock: Callable[[], float] = time.time
 
     @property
     def channel(self) -> Channel:
@@ -68,15 +72,16 @@ class ChatwootWhatsAppGateway:
     async def parse_inbound(self, payload: bytes, headers: dict[str, str]) -> InboundMessage | None:
         """Parse a Chatwoot webhook delivery.
 
-        Returns the customer message only when the delivery is signed, is a
-        ``message_created`` of an incoming, non-private message and the conversation
-        is still ``pending`` (the bot owns it). ``conversation_status_changed``
-        deliveries return ``None`` after mirroring the status into the store.
+        Returns the customer message only when the delivery is signed with a fresh
+        ``X-Chatwoot-Timestamp``, is a ``message_created`` of an incoming, non-private
+        message and the conversation is still ``pending`` (the bot owns it).
+        ``conversation_status_changed`` deliveries return ``None`` after mirroring the
+        status into the store.
 
         Raises:
-            InvalidSignatureError: when the delivery is unsigned or tampered with.
+            InvalidSignatureError: when the delivery is unsigned, stale or tampered with.
         """
-        if not verify_signature(payload, headers, self.secret):
+        if not verify_signature(payload, headers, self.secret, now=self.clock):
             raise InvalidSignatureError("chatwoot webhook signature is missing or invalid")
 
         try:

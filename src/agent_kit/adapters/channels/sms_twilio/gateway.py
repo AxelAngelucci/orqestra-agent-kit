@@ -11,6 +11,16 @@
 
 Inbound payloads are ``application/x-www-form-urlencoded``; status callbacks and
 messages without a body return ``None``.
+
+Signature checks follow Twilio's reference validator: the digest is accepted when it
+matches the configured ``webhook_url``, or the same URL with the scheme's default
+port (``:443`` for https, ``:80`` for http) added or removed, because the URL Twilio
+called may carry the port while the configured one omits it (or the reverse). Every
+other difference, including a non-default port, fails closed.
+
+Limitation: only the form-encoded body is verified. Twilio's ``bodySHA256`` JSON
+validation mode (``Content-Type: application/json``) is not supported, so this
+gateway must be pointed at a ``form``-encoded webhook URL in the Twilio console.
 """
 
 from __future__ import annotations
@@ -20,7 +30,7 @@ import hashlib
 import hmac
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx
 from pydantic import SecretStr
@@ -28,6 +38,9 @@ from pydantic import SecretStr
 from agent_kit.domain import Channel, ConversationRef, InboundMessage
 
 DEFAULT_BASE_URL = "https://api.twilio.com"
+
+#: Ports Twilio's reference validator adds or removes when comparing signatures.
+DEFAULT_PORTS = {"http": "80", "https": "443"}
 
 
 def _as_text(value: str | SecretStr) -> str:
@@ -42,6 +55,26 @@ def _header(headers: Mapping[str, str], name: str) -> str | None:
         if key.lower() == wanted:
             return value
     return None
+
+
+def _port_variant(url: str) -> list[str]:
+    """Return ``url`` with the default port of its scheme flipped.
+
+    An URL without a port yields the variant carrying the default port; an URL whose
+    port is already the default yields the variant without it. Anything else (another
+    port, a scheme without a default) yields no variant, so it stays fail-closed.
+    """
+    parts = urlsplit(url)
+    default_port = DEFAULT_PORTS.get(parts.scheme.lower())
+    if default_port is None:
+        return []
+    if parts.port is None:
+        netloc = f"{parts.netloc}:{default_port}"
+    elif str(parts.port) == default_port:
+        netloc = parts.netloc.rsplit(":", 1)[0]
+    else:
+        return []
+    return [urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))]
 
 
 class TwilioSMSGateway:
@@ -101,12 +134,16 @@ class TwilioSMSGateway:
         provided = _header(headers, "X-Twilio-Signature")
         if provided is None:
             return False
-        signed = self._webhook_url + "".join(f"{name}{params[name]}" for name in sorted(params))
-        digest = hmac.new(
-            self._auth_token.encode("utf-8"), signed.encode("utf-8"), hashlib.sha1
-        ).digest()
-        expected = base64.b64encode(digest).decode("ascii")
-        return hmac.compare_digest(expected, provided.strip())
+        # Compare bytes: ``compare_digest`` raises on non-ASCII ``str`` operands.
+        provided_bytes = provided.strip().encode("utf-8")
+        suffix = "".join(f"{name}{params[name]}" for name in sorted(params))
+        matched = False
+        for url in (self._webhook_url, *_port_variant(self._webhook_url)):
+            signed = f"{url}{suffix}".encode()
+            digest = hmac.new(self._auth_token.encode("utf-8"), signed, hashlib.sha1).digest()
+            expected = base64.b64encode(digest)
+            matched = hmac.compare_digest(expected, provided_bytes) or matched
+        return matched
 
     # --- outbound ---------------------------------------------------------
     async def send(self, ref: ConversationRef, text: str) -> None:
@@ -132,4 +169,4 @@ def _form_params(payload: bytes) -> dict[str, str] | None:
     return {name: values[0] for name, values in parsed.items() if values}
 
 
-__all__ = ["DEFAULT_BASE_URL", "TwilioSMSGateway"]
+__all__ = ["DEFAULT_BASE_URL", "DEFAULT_PORTS", "TwilioSMSGateway"]

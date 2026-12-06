@@ -1,14 +1,22 @@
 """Chatwoot webhook signature verification and event parsing.
 
-Chatwoot signs a signed webhook delivery with HMAC-SHA256 over
-``"{timestamp}.{raw body}"`` and sends it as ``X-Chatwoot-Signature: sha256=<hex>``
-together with ``X-Chatwoot-Timestamp`` (Platform API ``secret`` field of a webhook,
-and the same scheme used by AgentBot webhooks). Older deliveries and reverse
-proxies omit the timestamp and sign the raw body alone; both are accepted, always
-with ``hmac.compare_digest``.
+Chatwoot signs a webhook delivery with HMAC-SHA256 over ``"{timestamp}.{raw body}"``
+and sends the digest as ``X-Chatwoot-Signature: sha256=<hex>`` together with the
+``X-Chatwoot-Timestamp`` header (Platform API ``secret`` field of a webhook, and the
+same scheme used by AgentBot webhooks). Verification follows the Chatwoot
+documentation strictly:
 
-Verification is closed by default: an empty secret, a missing signature header or
-a malformed header is a failure, never a pass.
+* both headers are required. A delivery signed over the bare body (older Chatwoot
+  versions, reverse proxies) is rejected: without a timestamp a captured delivery
+  can be replayed forever;
+* the timestamp must be epoch seconds (ASCII digits only: no sign, fraction or
+  padding) and no more than :data:`MAX_SKEW_SECONDS` away from the local clock, in
+  either direction, which bounds the replay window;
+* the digest is compared as bytes with ``hmac.compare_digest``, so a non-ASCII
+  header value is a failure instead of an exception.
+
+Verification is closed by default: an empty secret, a missing header or a malformed
+header is a failure, never a pass.
 """
 
 from __future__ import annotations
@@ -16,7 +24,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from collections.abc import Mapping
+import re
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -25,6 +35,12 @@ from typing import Any
 SIGNATURE_HEADER = "x-chatwoot-signature"
 TIMESTAMP_HEADER = "x-chatwoot-timestamp"
 SIGNATURE_PREFIX = "sha256="
+
+#: Largest accepted distance between the signed timestamp and the local clock.
+MAX_SKEW_SECONDS = 300
+
+#: Epoch seconds as Chatwoot sends them: ASCII digits, nothing else.
+_EPOCH_SECONDS = re.compile(r"[0-9]{1,19}")
 
 
 class InvalidSignatureError(ValueError):
@@ -43,13 +59,20 @@ class ChatwootEventKind(StrEnum):
     CONTACT_UPDATED = "contact_updated"
 
 
-def verify_signature(payload: bytes, headers: Mapping[str, str], secret: str) -> bool:
-    """Return ``True`` only when the delivery is signed with ``secret``.
+def verify_signature(
+    payload: bytes,
+    headers: Mapping[str, str],
+    secret: str,
+    now: Callable[[], float] | None = None,
+) -> bool:
+    """Return ``True`` only for a fresh delivery signed with ``secret``.
 
     Args:
         payload: raw request body, exactly as received (never re-serialized JSON).
         headers: request headers; the signature/timestamp lookup is case-insensitive.
         secret: webhook secret configured in Chatwoot.
+        now: clock in epoch seconds, injectable so tests do not depend on the wall
+            clock (defaults to ``time.time``).
     """
     if not secret:
         return False
@@ -65,9 +88,27 @@ def verify_signature(payload: bytes, headers: Mapping[str, str], secret: str) ->
         return False
 
     timestamp = header_value(headers, TIMESTAMP_HEADER)
-    message = payload if timestamp is None else f"{timestamp}.".encode() + payload
-    expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, digest.lower())
+    if timestamp is None:
+        return False
+    signed_at = _epoch_seconds(timestamp)
+    if signed_at is None:
+        return False
+    clock = now if now is not None else time.time
+    if abs(float(clock()) - signed_at) > MAX_SKEW_SECONDS:
+        return False
+
+    expected = hmac.new(
+        secret.encode("utf-8"), f"{timestamp}.".encode() + payload, hashlib.sha256
+    ).hexdigest()
+    # Compare bytes: ``compare_digest`` raises on non-ASCII ``str`` operands.
+    return hmac.compare_digest(expected.encode("utf-8"), digest.lower().encode("utf-8"))
+
+
+def _epoch_seconds(timestamp: str) -> int | None:
+    """Return ``timestamp`` as epoch seconds, or ``None`` when it is not one."""
+    if _EPOCH_SECONDS.fullmatch(timestamp) is None:
+        return None
+    return int(timestamp)
 
 
 def header_value(headers: Mapping[str, str], name: str) -> str | None:
@@ -231,6 +272,7 @@ def parse_timestamp(value: object) -> datetime:
 
 
 __all__ = [
+    "MAX_SKEW_SECONDS",
     "SIGNATURE_HEADER",
     "SIGNATURE_PREFIX",
     "TIMESTAMP_HEADER",
