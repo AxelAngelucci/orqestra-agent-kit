@@ -48,6 +48,16 @@ Two factory variables override the wiring without touching the image:
 | `AGENT_KIT_AGENT_SERVICE_FACTORY` | `agent_kit.composition:build_runtime` | Runtime factory called with `Settings`; returns `(ports, agent_service)` and may be a coroutine (the default awaits `create_tables()` and the MCP tools) |
 | `AGENT_KIT_PORTS_FACTORY` | `agent_kit.composition:build_ports` | Ports factory for the older shape: called with `(settings, ports)` and returns only the agent service |
 
+### Keep the guided setup skill in sync
+
+Every release must keep `.agents/skills/setup-business/` (the guided setup for
+non-technical users) aligned with the configuration surface. The rule is enforced by
+`tests/unit/test_setup_skill_sync.py`: each variable in `config/env.example` has to
+appear in `references/questionnaire.md`, each `Settings` field needs an
+`config/env.example` entry, and the questionnaire may only name variables that exist.
+When you add or rename a setting, update `config/env.example` and the questionnaire in
+the same change and bump the skill's `metadata.version`.
+
 ## Postgres and the checkpointer
 
 - `STORE_ADAPTER=postgres` selects `PostgresConversationStore`, `PostgresAuditLog`,

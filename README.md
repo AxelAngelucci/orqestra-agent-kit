@@ -50,6 +50,15 @@ flowchart LR
 
 Full layer map, the N1–N22 architecture map and the message flow: [docs/architecture.md](docs/architecture.md).
 
+## Not a developer? Guided setup
+
+Open this project with a coding agent (Claude Code, Pi, OpenCode, Cursor…) and ask it to
+**set up the agent for your business**. The `setup-business` skill makes the agent walk
+you through the configuration in plain language, one question at a time: what your
+business does, which channels you use, where your clients and stock live, and what the
+agent may do alone. You answer; it writes `config/NEGOCIO.md`, `.env` and the rest, then
+runs the checks. See [`.agents/skills/setup-business/SKILL.md`](.agents/skills/setup-business/SKILL.md).
+
 ## Quick start
 
 Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Docker (only for

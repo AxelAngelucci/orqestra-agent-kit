@@ -1,0 +1,82 @@
+# Setup questionnaire
+
+Ask the questions in this order. "Write to" names the file and the exact key. Every
+variable of `config/env.example` appears here; `tests/unit/test_setup_skill_sync.py`
+fails when one is missing, so update this file in the same change that adds a setting.
+
+## Section A — The business (`config/NEGOCIO.md`)
+
+Rewrite the YAML front matter and the markdown body with the answers. Keep the user's language.
+
+| Ask | Write to (front matter key) |
+| --- | --- |
+| ¿Cómo se llama el negocio y qué vende o hace? | `name`, first paragraph of the body |
+| ¿En qué horarios atienden, día por día? | `hours` |
+| ¿Qué servicios o productos ofrece? (lista corta) | `services` |
+| ¿Qué reglas debe respetar siempre? (anticipos, reservas, garantías, devoluciones) | `policies` |
+| ¿Cómo debe hablar el agente? (formal o cercano, corto o detallado, tutea o vosea) | `tone` |
+| ¿Qué puede prometer sin consultar a una persona? | `what_it_may_promise` |
+| ¿Qué temas siempre pasa a una persona? | `what_it_escalates` |
+| ¿Qué mensaje usa cuando pasa a una persona? | `handoff_message` |
+| ¿Qué responde cuando no entiende o no puede ayudar? | `fallback_reply` |
+| ¿A qué casilla se avisa cuando hay una derivación? | `handoff_recipient` |
+
+Then ask for the procedures in `config/skills/*.md` (qualify a lead, build a quote, reschedule an appointment, handoff, follow-up) and adjust the examples to the business.
+
+## Section B — Channels (`.env`)
+
+First ask: "¿Por dónde te escriben tus clientes hoy?" Enable only what they really use.
+
+| Ask | Write to |
+| --- | --- |
+| ¿Usan Chatwoot o quieren una bandeja para el equipo? | `INBOX_ADAPTER` (`none` or `chatwoot`), `CHATWOOT_ENABLED` |
+| Chatwoot: dirección del panel, número de cuenta, token de API del bot, secreto del webhook | `CHATWOOT_BASE_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_API_TOKEN`, `CHATWOOT_WEBHOOK_SECRET` |
+| ¿Tienen una cuenta de WhatsApp Business en Meta (Cloud API)? | `WHATSAPP_META_ENABLED` |
+| Meta: token de verificación, token de acceso, id del número, secreto de la app, versión | `META_VERIFY_TOKEN`, `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_APP_SECRET`, `META_API_VERSION` |
+| ¿Quieren que el agente lea y responda un buzón de correo? | `EMAIL_ENABLED` |
+| Correo: servidor y usuario de entrada, contraseña, carpeta, cada cuántos segundos revisar | `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_MAILBOX`, `IMAP_POLL_SECONDS` |
+| Correo: servidor de salida, usuario, contraseña, dirección que aparece como remitente | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_STARTTLS`, `EMAIL_FROM` |
+| ¿Quieren SMS? ¿Tienen Twilio? | `SMS_TWILIO_ENABLED` |
+| Twilio: sid de la cuenta, token, número, URL pública del webhook | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_WEBHOOK_URL` |
+
+Note: `CHATWOOT_HMAC_TOKEN` is reserved and not read by any adapter yet.
+
+## Section C — Business systems (`.env`)
+
+Explain: `memory` = works now with demo data, nothing to connect. Real integrations need credentials.
+
+| Ask | Write to |
+| --- | --- |
+| ¿Dónde guardan sus clientes hoy? (nada / Chatwoot / HubSpot) | `CRM_ADAPTER` (`memory`, `chatwoot`, `hubspot`) |
+| HubSpot: token de la cuenta | `HUBSPOT_API_TOKEN` |
+| ¿Dónde está el stock, los precios y las facturas? (nada / un sistema con API REST) | `ERP_ADAPTER` (`memory` or `rest`) |
+| ERP: dirección base, clave de API, archivo con el mapeo de endpoints | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` (copy `config/erp/rest.example.yaml`) |
+| Demo data for the memory ERP | `config/erp/memory.yaml` |
+| ¿Cómo agendan turnos? (nada / Google Calendar) | `CALENDAR_ADAPTER` (`memory` or `google`) |
+| Google: archivo de cuenta de servicio, id del calendario | `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` |
+| ¿Tienen documentos con garantías, trámites, precios, preguntas frecuentes? | `config/knowledge/*.md` (one file per topic, plain text), `KB_ADAPTER` (`memory`) |
+| ¿Dónde se guarda la memoria del agente? (nada por ahora / Postgres) | `STORE_ADAPTER` (`memory` or `postgres`) |
+| ¿Cuántas horas después escribe el seguimiento a un lead que no contestó? | `FOLLOW_UP_SCHEDULE_HOURS` (default `[24, 72, 168]`) |
+| ¿Dónde se guardan los documentos del negocio? | `BUSINESS_CONFIG_DIR` (default `config`) |
+
+## Section D — AI model, external tools and infrastructure (`.env`)
+
+| Ask | Write to |
+| --- | --- |
+| ¿Qué proveedor de IA usan y con qué clave? (openai por defecto) | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL` |
+| ¿Quieren conectar herramientas externas (servidores MCP)? | `MCP_SERVERS` (JSON list; default `[]`) |
+| ¿Ya usan LangSmith para ver las trazas? | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` |
+| ¿Cómo se despliega? (local con Docker) | `QUEUE_ADAPTER` (`memory` or `redis`), `REDIS_URL`, `POSTGRES_DSN`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `API_PORT` |
+| ¿Cuántos mensajes junta antes de responder y cada cuántos segundos? | `QUEUE_DEBOUNCE_SECONDS`, `QUEUE_BATCH_SIZE` |
+| Clave para la API de administración (aprobar acciones) | `ADMIN_API_TOKEN` |
+| Entorno y nivel de log | `APP_ENV`, `LOG_LEVEL` |
+
+## Section E — Permissions and approvals (`config/permissions.yaml`)
+
+Explain: the agent does alone what is in `auto`; what is in `approval_required` waits for a person to approve from the admin API; anything not listed is blocked.
+
+| Ask | Write to |
+| --- | --- |
+| ¿Hasta qué monto puede generar un presupuesto o pedido sin pedir aprobación? | `approval_required.erp_create_quote.total`, `approval_required.erp_create_order.total` |
+| ¿Hay algo que nunca deba hacer solo? | `blocked` |
+| ¿Qué herramientas externas (MCP) puede usar sin supervisión? | `auto` entries with the `server__tool` form |
