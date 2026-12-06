@@ -1,0 +1,265 @@
+"""Worker runtime: inbound batches and scheduled jobs, in and out.
+
+``Worker.run_forever`` is one loop with three duties per tick:
+
+1. **Email poll** — when ``settings.email_enabled``, fetch unseen mail through the
+   IMAP poller and enqueue it like any other inbound message.
+2. **Queue** — ``ports.queue.dequeue_batch()``; for every conversation, skip and
+   ``ack`` when the stored conversation is ``InboxStatus.OPEN`` (a human owns it,
+   audit ``{"skipped": "human_in_control"}``), otherwise
+   ``agent_service.handle_batch(ref, messages)``, send ``result.reply`` through the
+   channel gateway and ``ack``. Any exception is audited as an error and the batch is
+   ``requeue``d so the next tick retries it.
+3. **Scheduler** — ``ports.scheduler.due(now)`` gives the follow-ups and reminders to
+   run; the reply of ``agent_service.handle_job(job)`` is sent the same way.
+
+``AgentService`` contract used here (implemented by ``agent_kit.agent.service``):
+``handle_batch(ref, messages)`` returning an object with a ``reply`` attribute and
+``handle_job(job)`` returning the same shape or ``None``.
+
+``SIGTERM``/``SIGINT`` stop the loop between ticks: the in-flight batch finishes, the
+email poller task is cancelled cleanly and ``run_forever`` returns.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import signal
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Protocol
+from uuid import uuid4
+
+from agent_kit.config import Settings
+from agent_kit.domain import (
+    AuditEvent,
+    AuditEventType,
+    ConversationRef,
+    InboundMessage,
+    InboxStatus,
+    ScheduledJob,
+)
+from agent_kit.ports import Ports
+
+logger = logging.getLogger(__name__)
+
+
+class AgentReply(Protocol):
+    """Result of one agent run: the text to send back, when there is one."""
+
+    @property
+    def reply(self) -> str | None: ...
+
+
+class AgentServicePort(Protocol):
+    """The part of ``AgentService`` the worker drives."""
+
+    async def handle_batch(
+        self, ref: ConversationRef, messages: Sequence[InboundMessage]
+    ) -> AgentReply:
+        """Run the agent for one conversation batch."""
+        ...
+
+    async def handle_job(self, job: ScheduledJob) -> AgentReply | None:
+        """Run one scheduled job (follow-up or reminder)."""
+        ...
+
+
+class EmailPollerPort(Protocol):
+    """The part of ``EmailPoller`` the worker drives."""
+
+    async def poll_once(self) -> list[tuple[ConversationRef, InboundMessage]]:
+        """Return the newly fetched messages, grouped with their conversation."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class TickResult:
+    """What one worker tick did, for logs and tests."""
+
+    batches: int = 0
+    jobs: int = 0
+    emails: int = 0
+
+
+class Worker:
+    """Consumes the queue and the scheduler and answers customers."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        ports: Ports,
+        agent_service: AgentServicePort,
+        *,
+        email_poller: EmailPollerPort | None = None,
+        idle_seconds: float = 1.0,
+    ) -> None:
+        self._settings = settings
+        self._ports = ports
+        self._agent_service = agent_service
+        self._idle_seconds = idle_seconds
+        self._email_poller = (
+            email_poller if email_poller is not None else _build_email_poller(settings)
+        )
+        self._stop = asyncio.Event()
+
+    @property
+    def email_poller(self) -> EmailPollerPort | None:
+        """The IMAP poller, when the email channel is enabled."""
+        return self._email_poller
+
+    def request_stop(self) -> None:
+        """Ask ``run_forever`` to return after the current tick."""
+        self._stop.set()
+
+    async def run_once(self) -> TickResult:
+        """Run one poll/dequeue/schedule cycle and report what it did."""
+        emails = await self._poll_email()
+        batches = await self._drain_queue()
+        jobs = await self._run_due_jobs()
+        result = TickResult(batches=batches, jobs=jobs, emails=emails)
+        if batches or jobs or emails:
+            logger.info("worker tick batches=%d jobs=%d emails=%d", batches, jobs, emails)
+        return result
+
+    async def run_forever(self) -> None:
+        """Loop until ``request_stop`` or a termination signal arrives."""
+        self._install_stop_handlers()
+        logger.info("worker started")
+        try:
+            while not self._stop.is_set():
+                await self.run_once()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stop.wait(), timeout=self._idle_seconds)
+        finally:
+            logger.info("worker stopped")
+
+    # --- duties -----------------------------------------------------------
+    async def _poll_email(self) -> int:
+        poller = self._email_poller
+        if poller is None:
+            return 0
+        try:
+            pairs = await poller.poll_once()
+        except Exception:
+            logger.exception("email polling failed; retrying on the next tick")
+            return 0
+        for ref, message in pairs:
+            await self._ports.queue.enqueue(ref, message)
+        return len(pairs)
+
+    async def _drain_queue(self) -> int:
+        batch = await self._ports.queue.dequeue_batch()
+        for ref, messages in batch:
+            await self._handle_batch(ref, messages)
+        return len(batch)
+
+    async def _handle_batch(self, ref: ConversationRef, messages: Sequence[InboundMessage]) -> None:
+        conversation = await self._ports.store.get(ref)
+        if conversation is not None and conversation.status is InboxStatus.OPEN:
+            await self._audit(
+                ref,
+                AuditEventType.MESSAGE,
+                {"skipped": "human_in_control", "count": len(messages)},
+            )
+            await self._ports.queue.ack(ref)
+            logger.info("skipping batch: a human owns %s", ref.key)
+            return
+        try:
+            result = await self._agent_service.handle_batch(ref, messages)
+            if result.reply:
+                await self._ports.gateway_for(ref.channel).send(ref, result.reply)
+        except Exception as exc:
+            await self._audit(
+                ref, AuditEventType.ERROR, {"error": str(exc), "count": len(messages)}
+            )
+            await self._ports.queue.requeue(ref, messages)
+            logger.exception("batch failed for %s; requeued %d messages", ref.key, len(messages))
+            return
+        await self._ports.queue.ack(ref)
+
+    async def _run_due_jobs(self) -> int:
+        jobs = await self._ports.scheduler.due(datetime.now(UTC))
+        for job in jobs:
+            try:
+                result = await self._agent_service.handle_job(job)
+                if result is not None and result.reply:
+                    await self._ports.gateway_for(job.conversation.channel).send(
+                        job.conversation, result.reply
+                    )
+            except Exception as exc:
+                await self._audit(
+                    job.conversation,
+                    AuditEventType.ERROR,
+                    {"error": str(exc), "job": job.id},
+                )
+                logger.exception("scheduled job %s failed", job.id)
+        return len(jobs)
+
+    async def _audit(
+        self, ref: ConversationRef, event_type: AuditEventType, data: dict[str, object]
+    ) -> None:
+        await self._ports.audit.record(
+            AuditEvent(
+                id=f"worker-{uuid4().hex}",
+                conversation=ref,
+                type=event_type,
+                data=dict(data),
+            )
+        )
+
+    # --- shutdown ---------------------------------------------------------
+    def _install_stop_handlers(self) -> None:
+        """Turn SIGTERM/SIGINT into a graceful stop (best effort per platform)."""
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, self.request_stop)
+            except (NotImplementedError, RuntimeError, AttributeError):
+                # Windows event loops cannot watch signals; fall back to signal.signal.
+                with contextlib.suppress(ValueError, OSError):
+                    signal.signal(sig, lambda *_: loop.call_soon_threadsafe(self.request_stop))
+
+
+def _build_email_poller(settings: Settings) -> EmailPollerPort | None:
+    """Create the IMAP poller for an email-enabled deployment."""
+    if not settings.email_enabled:
+        return None
+    # Imported lazily: the worker only touches the mail adapter when email is on.
+    from agent_kit.adapters.channels.email_imap.gateway import EmailIMAPGateway, EmailPoller
+
+    gateway = EmailIMAPGateway(
+        imap_host=settings.imap_host or "",
+        imap_port=settings.imap_port,
+        imap_user=settings.imap_user or "",
+        imap_password=_secret(settings.imap_password),
+        imap_mailbox=settings.imap_mailbox,
+        smtp_host=settings.smtp_host or "",
+        smtp_port=settings.smtp_port,
+        smtp_user=settings.smtp_user,
+        smtp_password=_secret(settings.smtp_password),
+        smtp_starttls=settings.smtp_starttls,
+        from_address=settings.email_from or "",
+    )
+    return EmailPoller(gateway, poll_seconds=settings.imap_poll_seconds)
+
+
+def _secret(value: object) -> str:
+    """Return the plain text of an optional secret setting."""
+    getter = getattr(value, "get_secret_value", None)
+    if callable(getter):
+        plain = getter()
+        return plain if isinstance(plain, str) else ""
+    return value if isinstance(value, str) else ""
+
+
+__all__ = [
+    "AgentReply",
+    "AgentServicePort",
+    "EmailPollerPort",
+    "TickResult",
+    "Worker",
+]
