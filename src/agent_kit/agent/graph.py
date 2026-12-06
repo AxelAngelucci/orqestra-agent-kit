@@ -104,7 +104,9 @@ async def postgres_checkpointer(settings: Settings) -> AsyncIterator[BaseCheckpo
         raise ValueError("postgres_checkpointer requires STORE_ADAPTER=postgres")
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-    async with AsyncPostgresSaver.from_conn_string(settings.postgres_dsn) as saver:
+    # SQLAlchemy-style DSNs (postgresql+asyncpg://...) are not understood by psycopg.
+    psycopg_dsn = settings.postgres_dsn.replace("+asyncpg", "", 1)
+    async with AsyncPostgresSaver.from_conn_string(psycopg_dsn) as saver:
         await saver.setup()
         yield saver
 

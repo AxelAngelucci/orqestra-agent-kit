@@ -26,5 +26,6 @@ USER app
 
 EXPOSE 8000
 
-# T5 creates agent_kit.gateway.app; the worker service overrides this command.
-CMD ["uv", "run", "uvicorn", "agent_kit.gateway.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# The api service runs the gateway; the worker service overrides this command with
+# `python -m agent_kit.worker` (see deploy/docker-compose.yml).
+CMD ["uv", "run", "uvicorn", "agent_kit.gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -28,7 +28,7 @@ format: ## Format the code with ruff
 	$(RUFF) format .
 
 run-api: ## Run the FastAPI gateway locally with reload
-	uv run uvicorn agent_kit.gateway.app:app --reload --host 0.0.0.0 --port 8000
+	uv run uvicorn agent_kit.gateway.main:app --reload --host 0.0.0.0 --port 8000
 
 run-worker: ## Run the queue worker locally
 	uv run python -m agent_kit.worker

@@ -24,7 +24,7 @@ services:
   api:
     <<: *app
     command:
-      ["uv", "run", "uvicorn", "agent_kit.gateway.app:app", "--host", "0.0.0.0", "--port", "8000"]
+      ["uv", "run", "uvicorn", "agent_kit.gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "${API_PORT:-8000}:8000"
 

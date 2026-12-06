@@ -139,6 +139,8 @@ class Settings(BaseSettings):
     twilio_account_sid: OptionalSecret = None
     twilio_auth_token: OptionalSecret = None
     twilio_phone_number: str | None = None
+    # Public URL Twilio calls; the signature is computed over it.
+    twilio_webhook_url: str | None = None
 
     # --- Email (IMAP/SMTP polling) ----------------------------------------
     imap_host: str | None = None
@@ -228,6 +230,7 @@ class Settings(BaseSettings):
                 twilio_account_sid=self.twilio_account_sid,
                 twilio_auth_token=self.twilio_auth_token,
                 twilio_phone_number=self.twilio_phone_number,
+                twilio_webhook_url=self.twilio_webhook_url,
             )
         if self.email_enabled:
             self._require(
