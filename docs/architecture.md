@@ -26,35 +26,53 @@ Two processes share the same container:
 - `uvicorn agent_kit.gateway.main:app` — receives webhooks, enqueues, serves `/health` and `/admin/*`.
 - `python -m agent_kit.worker` — drains the queue, runs scheduled jobs, polls email, sends replies.
 
-## Architecture map (M4, N1–N22) to code
+## Architecture map (canvas M4, N1–N22) to code
 
-The video's M4 diagram numbers its boxes N1–N22. This is that map translated to this
-repository: every row is a real module that exists today.
+The video's M4 canvas numbers its boxes N1–N22. The table below keeps that exact
+numbering and order — N1 is the customer's channel, N9 the reply, N22 the team persona —
+and maps each box to the module that implements it today. Box names are the canvas's,
+written in English; graph node identifiers (`contexto`, `decidir`, `herramienta`,
+`verificar`, `responder`, `persona`) and the business files (`NEGOCIO.md`,
+`config/skills/*.md`) keep their original names.
 
-| # | Box | Module |
+Every arrow on the canvas is labelled with what travels along it, and the two flows
+further down this page trace those same arrows and name that payload: the "Chatwoot
+pending/open cycle" section follows the `InboxStatus` that travels, and "One message, end
+to end" follows the traffic hop by hop — `InboundMessage` from the channel into the queue
+(N1 → N4), the debounced batch into the graph (N4 → N5…N9), the `Estado` between nodes,
+and either the reply text (N9) or a `HandoffSummary` (N22) on the way out.
+
+| # | Box (canvas order) | Module |
 |---|---|---|
-| N1 | Customer and channel surfaces | `adapters/channels/whatsapp_meta/gateway.py`, `adapters/channels/sms_twilio/gateway.py`, `adapters/channels/email_imap/gateway.py`, `adapters/inbox/chatwoot/gateway.py` |
-| N2 | HTTP edge and webhook route | `gateway/app.py` (`POST /webhooks/{channel}`, `GET /webhooks/{channel}`) |
-| N3 | Signature and payload validation | `parse_inbound` of each gateway; `adapters/inbox/chatwoot/webhook.py` (`verify_signature`, `parse_event`) |
-| N4 | Email polling | `adapters/channels/email_imap/gateway.py` (`EmailPoller`), driven by `worker/runtime.py` |
-| N5 | Inbound buffer and debounce | `ports/queue.py`, `adapters/queue/memory.py`, `adapters/queue/redis.py` |
-| N6 | Worker loop (dequeue / jobs / poll) | `worker/runtime.py` (`Worker.run_once`), `worker/__main__.py` |
-| N7 | Human-in-control gate | `worker/runtime.py::Worker._handle_batch` + `domain/conversation.py` (`Conversation.status`) |
-| N8 | Agent entry points | `agent/service.py::AgentService.handle_batch`, `handle_job`, `resume_approval` |
-| N9 | `contexto` node (business, transcript, contact, lead, skills) | `agent/service.py::node_contexto`, `agent/skills.py`, `subagents/qualifier.py` |
-| N10 | `decidir` node (structured decision) | `agent/service.py::node_decidir`, `agent/decider.py::LLMDecider`, `agent/graph.py::route_after_decidir` |
-| N11 | Tool registry (native + MCP) | `agent/tools.py` (`ToolSpec`, `ToolRegistry`, `native_tools`), `agent/mcp_tools.py` |
-| N12 | PRE/POST hooks | `agent/hooks.py` (`run_pre`, `run_post`, `execute`, `execute_approved`) |
-| N13 | Permissions | `agent/permissions.py`, `config/permissions.yaml` |
-| N14 | `herramienta` node | `agent/service.py::node_herramienta` |
-| N15 | `verificar` node (retry budget) | `agent/service.py::node_verificar`, `agent/graph.py::route_after_verificar`, `MAX_ITERATIONS` |
-| N16 | `responder` node (reply text) | `agent/service.py::node_responder`, `agent/decider.py::LLMDecider.compose` |
-| N17 | `persona` node and handoff | `agent/service.py::node_persona`, `adapters/inbox/chatwoot/inbox.py` |
-| N18 | Business integrations (CRM, ERP, calendar, knowledge) | `ports/{crm,erp,calendar,knowledge}.py`, `adapters/{crm,erp,calendar,kb}/` |
-| N19 | Memory (transcript + graph checkpoints) | `ports/store.py`, `adapters/store/{memory,postgres}.py`, `agent/graph.py::checkpointer_for`, `postgres_checkpointer` |
-| N20 | Subagents and scheduled follow-ups | `subagents/{qualifier,scheduler,erp_consultant,follow_up}.py`, `ports/scheduler.py`, `worker/runtime.py::Worker._run_due_jobs` |
-| N21 | Logs, audit and traces | `observability/events.py`, `observability/recorder.py`, `observability/tracing.py`, `ports/audit.py` |
-| N22 | Admin API and deployment | `gateway/app.py` (`/health`, `/admin/*`), `deploy/docker-compose.yml`, `Dockerfile`, `Makefile` |
+| N1 | Customer over WhatsApp (and other channels) | `adapters/channels/{whatsapp_meta,email_imap,sms_twilio}/gateway.py`, `domain/messages.py` |
+| N2 | WhatsApp Business API / webhook (audio → transcription, image → description) | Meta path: `adapters/channels/whatsapp_meta/gateway.py::parse_inbound` (`Attachment` for audio and image); Chatwoot path: `adapters/inbox/chatwoot/gateway.py::parse_inbound` |
+| N3 | Chatwoot (inbox + AgentBot) | `adapters/inbox/chatwoot/{client,webhook,inbox,gateway}.py`, `adapters/crm/chatwoot/crm.py` |
+| N4 | Gateway + queue (signature, order per conversation, burst grouping) | `gateway/app.py` (`POST /webhooks/{channel}`, `GET /webhooks/{channel}`), `ports/queue.py`, `adapters/queue/{memory,redis}.py` |
+| N5 | Context | `agent/service.py::node_contexto`, `agent/skills.py` |
+| N6 | Decide | `agent/service.py::node_decidir`, `agent/decider.py` |
+| N7 | Tool | `agent/service.py::node_herramienta`, `agent/tools.py`, `agent/mcp_tools.py` |
+| N8 | Verify | `agent/service.py::node_verificar`, `agent/graph.py::route_after_verificar` |
+| N9 | Respond | `agent/service.py::node_responder`, `ports/channel_gateway.py::send` |
+| N10 | `NEGOCIO.md` (CLAUDE.md-style) | `config/NEGOCIO.md`, `domain/business.py`, `agent/skills.py::load_business_profile` |
+| N11 | Per-customer memory (checkpointer) | `ports/store.py`, `adapters/store/{memory,postgres}.py`, `agent/graph.py` (`checkpointer_for`, `postgres_checkpointer`) |
+| N12 | Prospector / qualifier | `subagents/qualifier.py` |
+| N13 | Scheduler | `subagents/scheduler.py`, `adapters/calendar/*` |
+| N14 | ERP consultant | `subagents/erp_consultant.py`, `adapters/erp/*` |
+| N15 | Follow-up (24 h / 3 days / 7 days) | `subagents/follow_up.py`, `ports/scheduler.py`, `worker/runtime.py` (`Worker._run_due_jobs`) |
+| N16 | Skills | `config/skills/*.md`, `agent/skills.py` |
+| N17 | Tools / MCP (Agenda, CRM, ERP, RAG, Chatwoot) | `agent/tools.py` (native tools), `agent/mcp_tools.py`, `adapters/{crm,erp,calendar,kb}/*` |
+| N18 | PRE hook | `agent/hooks.py::run_pre` |
+| N19 | POST hook | `agent/hooks.py::run_post` |
+| N20 | Permissions | `agent/permissions.py`, `config/permissions.yaml`, `ports/approvals.py`, `gateway/app.py` (`POST /admin/approvals/{approval_id}/decide`) |
+| N21 | Logs and traces | `observability/{events,recorder,tracing}.py`, `ports/audit.py`, `adapters/store/*` (`AuditLog`) |
+| N22 | Team persona (inbox: approval / handoff / take control) | `adapters/inbox/chatwoot/inbox.py`, `domain/conversation.py` (`Conversation.status`), `agent/service.py::node_persona`, `worker/runtime.py` (human-in-control skip), `gateway/app.py` (`/admin/*`) |
+
+Four things make those boxes run without having a box of their own on the canvas, so they
+are listed here instead: the worker loop (`worker/runtime.py`: queue drain, scheduled-job
+tick, IMAP polling), the `AgentService` entry points (`handle_batch`, `handle_job`,
+`resume_approval`), the composition root (`composition.py`, the only place that knows which
+adapter fills which port), and the deployment files (`deploy/docker-compose.yml`,
+`Dockerfile`, `Makefile`, `GET /health` in `gateway/app.py`).
 
 ## The six-node graph (S7)
 

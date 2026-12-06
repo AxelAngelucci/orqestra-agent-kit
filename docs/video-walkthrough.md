@@ -40,7 +40,11 @@ approval — the customer gets the handoff message and a human decides.
 
 Show:
 
-- `docs/architecture.md` — the layer table and the N1–N22 → module map.
+- `docs/architecture.md` — the layer table and the N1–N22 → module map, in canvas order:
+  N1 the customer's channel, N2 the WhatsApp webhook, N3 Chatwoot, N4 gateway + queue,
+  N5–N9 the agent loop (context → decide → tool → verify → respond), N10–N21 the
+  supporting pieces, N22 the team persona (the sixth graph node). The numbers follow the
+  canvas, so a row can be pointed at on screen and read straight from the diagram.
 - `src/agent_kit/ports/__init__.py` — the `Ports` container (every port, one object).
 - `src/agent_kit/agent/graph.py` — the six nodes, the two conditional edges, `Command`
   for the refused-call exits, `MAX_ITERATIONS = 4`.
