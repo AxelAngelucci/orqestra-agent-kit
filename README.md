@@ -39,6 +39,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 - [Arquitectura en criollo](#arquitectura-en-criollo)
 - [Arrancar en 3 pasos](#arrancar-en-3-pasos)
 - [Qué pasa sin clave de IA](#qué-pasa-sin-clave-de-ia)
+- [ERP: opcional](#erp-opcional)
 - [Configuración](#configuración)
 - [Prompts del sistema](#prompts-del-sistema)
 - [Canales](#canales)
@@ -61,7 +62,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 | Bucle del agente | Grafo LangGraph de seis nodos con un hilo por conversación (checkpointer), registro de herramientas, hooks PRE/POST y permisos cerrados por defecto |
 | Herramientas de negocio | CRM (buscar/crear contacto, etapa, nota, próximo paso), ERP (stock, precio, estado de pedido, saldo, cotización, pedido), agenda (horarios libres, reservar, reprogramar, cancelar), búsqueda en la base de conocimiento, notas y etiquetas en la bandeja |
 | Subagentes | Calificador de leads, agendador de turnos, consultor de ERP, escalera de seguimiento (24 h / 72 h / 168 h) |
-| Integraciones | Adaptadores en memoria para todos los puertos (cero credenciales), HubSpot como CRM, contactos de Chatwoot como CRM, ERP REST/OpenAPI genérico, Google Calendar, base de conocimiento con markdown, texto, PDF, Word, Excel, CSV y JSON |
+| Integraciones | Adaptadores en memoria para todos los puertos (cero credenciales), HubSpot como CRM, contactos de Chatwoot como CRM, ERP opcional (sin ERP, Excel o CSV, Google Sheets, REST/OpenAPI genérico), Google Calendar, base de conocimiento con markdown, texto, PDF, Word, Excel, CSV y JSON |
 | Humano al control | Ciclo `pending`/`open` de Chatwoot, nota privada + etiquetas + aviso en el handoff, y el worker saltea las conversaciones que tomó una persona |
 | Gobierno | `config/permissions.yaml` (`auto`, umbrales de `approval_required`, `blocked`), `POST /admin/approvals/{id}/decide`, rastro de `AuditEvent`, trazas opcionales en LangSmith |
 | Extensibilidad | Cualquier servidor MCP externo (stdio o streamable HTTP) declarado en `MCP_SERVERS`; sus herramientas entran al mismo registro, los mismos hooks y los mismos permisos como `<servidor>__<herramienta>` |
@@ -148,6 +149,39 @@ sin una sola clave.
 Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente `LLM_MODEL`,
 `LLM_PROVIDER`, `LLM_BASE_URL`).
 
+## ERP: opcional
+
+El agente atiende, califica y agenda igual con o sin ERP: `ERP_ADAPTER` elige qué pasa con el
+stock, los precios, el estado de los pedidos y los saldos. No tener ERP es una respuesta válida,
+no un error de configuración.
+
+| `ERP_ADAPTER` | De dónde lee | Qué hace falta |
+|---|---|---|
+| `none` | de ningún lado | **nada**: no pide credenciales |
+| `excel` | un `.xlsx` con las hojas `productos`, `pedidos` y `saldos`, o un `.csv`/`.tsv` de productos | `ERP_FILE_PATH` |
+| `sheets` | las mismas tres hojas en una planilla de Google | `ERP_SHEETS_SPREADSHEET_ID` y la cuenta de servicio |
+| `rest` | una API con mapeo YAML | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` |
+| `memory` | datos de demo | nada (es el valor por defecto) |
+
+**Con `none`** el agente no recibe las seis herramientas de ERP (`erp_stock`, `erp_price`,
+`erp_order_status`, `erp_balance`, `erp_create_quote`, `erp_create_order`), el adaptador rechaza
+toda consulta con `ERP no configurado` —así nunca inventa datos— y `prompts/decidir.md` le indica
+que derive la conversación a una persona con un resumen del dato que falta. Cotizaciones y pedidos
+tampoco se pueden crear: eso necesita un sistema donde escribirlos.
+
+**Con un Excel en Drive** (`sheets`): armá las tres hojas como explica
+[`config/erp/README.md`](config/erp/README.md) (una fila de encabezado, los nombres de hoja y de
+columna exactos), compartí la planilla con el correo de la cuenta de servicio (permiso de
+lectura), copiá el id de la dirección (entre `/d/` y `/edit`) en `ERP_SHEETS_SPREADSHEET_ID` y
+apuntá `ERP_SHEETS_CREDENTIALS_FILE` al JSON de la cuenta (`GOOGLE_SERVICE_ACCOUNT_JSON_PATH`
+sirve si ya lo usás para el calendario).
+
+**Con un archivo** (`excel`): un `.csv`/`.tsv` es una sola tabla de productos —el camino más
+corto, y el ejemplo está en `config/erp/productos.example.csv`—; un `.xlsx` trae las tres hojas.
+
+En los dos casos `ERP_RELOAD_SECONDS` (por defecto `300`) dice cada cuánto se vuelve a leer la
+planilla o el archivo: editar una celda alcanza, no hay que reiniciar ni desplegar.
+
 ## Configuración
 
 - **Plantilla**: [`config/env.example`](config/env.example) documenta cada variable que entiende
@@ -170,7 +204,7 @@ Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente 
 | SMS | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_WEBHOOK_URL` | Twilio; la URL tiene que ser la pública exacta porque Twilio firma ahí |
 | Email | `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_MAILBOX`, `IMAP_POLL_SECONDS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_STARTTLS`, `EMAIL_FROM` | polling de entrada y envío por SMTP |
 | CRM y agenda | `HUBSPOT_API_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` | HubSpot y Google Calendar |
-| ERP | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` | REST/OpenAPI con mapeo YAML |
+| ERP | `ERP_FILE_PATH`, `ERP_SHEETS_SPREADSHEET_ID`, `ERP_SHEETS_CREDENTIALS_FILE`, `ERP_RELOAD_SECONDS`, `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` | planilla Excel/CSV, planilla de Google, REST/OpenAPI con mapeo YAML o nada (ver [ERP: opcional](#erp-opcional)) |
 | MCP | `MCP_SERVERS` | lista JSON de servidores externos |
 | Persistencia y cola | `POSTGRES_DSN`, `REDIS_URL`, `QUEUE_DEBOUNCE_SECONDS`, `QUEUE_BATCH_SIZE` | store y cola reales, y cómo se agrupan las ráfagas |
 | Observabilidad | `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY` | trazas opcionales (apagadas por defecto) |
@@ -182,7 +216,8 @@ Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente 
   prompt), `config/skills/*.md` (procedimientos en español con front matter YAML y disparadores),
   `prompts/*.md` (las instrucciones del sistema, ver [Prompts del sistema](#prompts-del-sistema)),
   `config/knowledge/` (documentos de la base de conocimiento, con `README.md` que explica qué
-  archivos se pueden dejar), `config/erp/*.yaml` (catálogos y mapeos del ERP),
+  archivos se pueden dejar), `config/erp/` (catálogos, el mapeo REST y el layout de la
+  planilla con `productos.example.csv` y su `README.md`),
   `config/permissions.yaml` (política de herramientas).
 
 ## Prompts del sistema
@@ -270,9 +305,11 @@ Cada sistema del negocio está detrás de un puerto, así que el agente llama a 
 - **CRM**: `memory` (diccionario), `chatwoot` (los contactos de la bandeja como CRM) o `hubspot`.
   Con Chatwoot, la etapa y el próximo paso se guardan como atributos del contacto; con HubSpot,
   como propiedades del contacto.
-- **ERP**: `memory` (catálogo de demo) o `rest`, que se configura con un YAML
-  (`config/erp/rest.example.yaml`): paths, métodos, mapeo de respuesta y dónde viaja la API key.
-  No hay ningún ERP compilado adentro.
+- **ERP**: es opcional y tiene cuatro formas —`none` (no hay ERP), `excel` (un `.xlsx` con tres
+  hojas o un `.csv` de productos), `sheets` (las mismas hojas en una planilla de Google) y `rest`
+  (cualquier API, configurada con un YAML: paths, métodos, mapeo de respuesta y dónde viaja la API
+  key)— más `memory`, el catálogo de demo. No hay ningún ERP compilado adentro. Detalle:
+  [ERP: opcional](#erp-opcional).
 - **Agenda**: `memory` (grilla de 30 minutos) o `google` (Google Calendar con service account).
 - **Base de conocimiento**: los documentos de `config/knowledge/` —markdown, texto plano, PDF,
   Word, Excel (`.xlsx`/`.xlsm`), CSV/TSV, JSON y JSONL— se leen de forma recursiva y se cortan por
@@ -281,8 +318,8 @@ Cada sistema del negocio está detrás de un puerto, así que el agente llama a 
   números tal cual están escritos (`1999.99` sigue siendo `1999.99`). Un archivo roto o de otro
   formato se saltea con un aviso en vez de romper la base, y
   `uv run python -m agent_kit.adapters.kb config/knowledge` imprime qué se leyó y qué se salteó.
-  Los documentos van a la base de conocimiento; precios y stock en vivo, al ERP (o a un
-  `precios.csv` como paso previo).
+  Los documentos van a la base de conocimiento; precios y stock en vivo, al ERP (o a un Excel
+  con `ERP_ADAPTER=excel` como paso previo, ver [ERP: opcional](#erp-opcional)).
 - **MCP**: `MCP_SERVERS` es una lista JSON de `{name, transport, command?, args?, env?, url?,
   headers?}`. Las herramientas se registran como `<servidor>__<herramienta>` y se matchean por ese
   nombre en `config/permissions.yaml`, con los mismos hooks y permisos que las nativas. Ejemplo:

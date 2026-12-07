@@ -37,8 +37,11 @@ from agent_kit.adapters.channels.whatsapp_meta.gateway import MetaWhatsAppGatewa
 from agent_kit.adapters.crm.chatwoot.crm import ChatwootCRM
 from agent_kit.adapters.crm.hubspot.crm import HubSpotCRM
 from agent_kit.adapters.crm.memory import MemoryCRM
+from agent_kit.adapters.erp.excel import ExcelERP
 from agent_kit.adapters.erp.memory import MemoryERP, load_erp_data
+from agent_kit.adapters.erp.none import NoERP
 from agent_kit.adapters.erp.rest import RestERP
+from agent_kit.adapters.erp.sheets import SheetsERP
 from agent_kit.adapters.inbox.chatwoot.client import ChatwootClient
 from agent_kit.adapters.inbox.chatwoot.gateway import ChatwootWhatsAppGateway
 from agent_kit.adapters.inbox.chatwoot.inbox import ChatwootInbox
@@ -200,7 +203,22 @@ def build_ports(settings: Settings, *, http: httpx.AsyncClient | None = None) ->
         crm = MemoryCRM()
 
     erp: ERP
-    if settings.erp_adapter is ErpAdapter.REST:
+    if settings.erp_adapter is ErpAdapter.NONE:
+        # No ERP at all: the tools registry leaves the erp_* tools out (agent/tools.py).
+        erp = NoERP()
+    elif settings.erp_adapter is ErpAdapter.EXCEL:
+        erp = ExcelERP(
+            _required(settings.erp_file_path, "ERP_FILE_PATH"),
+            reload_seconds=settings.erp_reload_seconds,
+        )
+    elif settings.erp_adapter is ErpAdapter.SHEETS:
+        erp = SheetsERP(
+            _required(settings.erp_sheets_spreadsheet_id, "ERP_SHEETS_SPREADSHEET_ID"),
+            _required(settings.erp_sheets_credentials, "ERP_SHEETS_CREDENTIALS_FILE"),
+            http=http_client(),
+            reload_seconds=settings.erp_reload_seconds,
+        )
+    elif settings.erp_adapter is ErpAdapter.REST:
         erp = RestERP(
             _required(settings.erp_base_url, "ERP_BASE_URL"),
             _secret(settings.erp_api_key),

@@ -3,7 +3,7 @@ name: setup-business
 description: "Trigger: set up, configure, inicializar, configurar, empezar, onboarding, first run, non-technical user opens this project. Guide a non-technical business owner through configuring agent-kit step by step."
 metadata:
   author: gentleman-programming
-  version: "1.0"
+  version: "1.5"
 ---
 
 # Setup interview for agent-kit

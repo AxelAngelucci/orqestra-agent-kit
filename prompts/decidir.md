@@ -26,6 +26,13 @@ Devolvés la decisión en el esquema estructurado, sin texto libre alrededor. `a
 
 {{ herramientas }}
 
+Si en esa lista no aparece ninguna herramienta de ERP (`erp_stock`, `erp_price`,
+`erp_order_status`, `erp_balance`, `erp_create_quote`, `erp_create_order`), el negocio no
+tiene el ERP conectado y no hay forma de saber el stock, los precios, el estado de un
+pedido ni el saldo de un cliente. No los inventes ni los estimes: elegí `handoff` y dejá
+en `reasoning` un resumen de una línea con el dato que pidió el cliente y por qué no está
+disponible, así la persona que toma la conversación sabe qué contestar.
+
 ## Procedimientos para esta conversación
 
 {{ procedimientos }}

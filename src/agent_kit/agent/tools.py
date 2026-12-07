@@ -18,6 +18,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from agent_kit.config import ErpAdapter, Settings
 from agent_kit.domain import (
     Contact,
     ConversationRef,
@@ -386,8 +387,15 @@ def _inbox_target(ports: Ports, context: ToolContext) -> tuple[Inbox, Conversati
     return ports.inbox, context.conversation
 
 
-def native_tools(ports: Ports) -> list[ToolSpec]:
-    """Build every native tool spec bound to ``ports``."""
+def native_tools(ports: Ports, *, erp_available: bool = True) -> list[ToolSpec]:
+    """Build every native tool spec bound to ``ports``.
+
+    Args:
+        ports: wired adapters the runners call.
+        erp_available: whether the deployment has an ERP. When it does not, the six
+            ``erp_*`` tools are left out of the list, so the model is never offered a
+            tool that could only invent stock, prices, orders or balances.
+    """
 
     async def find_contact(_: ToolContext, args: FindContactArgs) -> dict[str, Any]:
         contact = await ports.crm.find_contact(args.phone_or_email)
@@ -483,7 +491,7 @@ def native_tools(ports: Ports) -> list[ToolSpec]:
         await inbox.add_labels(conversation, args.labels)
         return {"labels": list(args.labels)}
 
-    return [
+    specs = [
         ToolSpec(
             "crm_find_contact",
             "Look a contact up in the CRM by phone or email.",
@@ -611,7 +619,21 @@ def native_tools(ports: Ports) -> list[ToolSpec]:
             ("labels",),
         ),
     ]
+    if erp_available:
+        return specs
+    return [spec for spec in specs if spec.name not in ERP_TOOL_NAMES]
 
+
+#: The tools that need an ERP behind them; a deployment with ``ERP_ADAPTER=none``
+#: registers none of them.
+ERP_TOOL_NAMES: tuple[str, ...] = (
+    "erp_stock",
+    "erp_price",
+    "erp_order_status",
+    "erp_balance",
+    "erp_create_quote",
+    "erp_create_order",
+)
 
 #: Every native tool name, in the order the catalogue is documented. Kept as a
 #: literal so callers (permission tooling, docs, tests) can import it without wiring
@@ -622,12 +644,7 @@ NATIVE_TOOL_NAMES: tuple[str, ...] = (
     "crm_set_stage",
     "crm_add_note",
     "crm_set_next_step",
-    "erp_stock",
-    "erp_price",
-    "erp_order_status",
-    "erp_balance",
-    "erp_create_quote",
-    "erp_create_order",
+    *ERP_TOOL_NAMES,
     "calendar_free_slots",
     "calendar_reserve",
     "calendar_reschedule",
@@ -638,12 +655,19 @@ NATIVE_TOOL_NAMES: tuple[str, ...] = (
 )
 
 
-def build_tool_registry(ports: Ports) -> ToolRegistry:
-    """Build the registry with every native tool bound to ``ports``."""
-    return ToolRegistry(native_tools(ports))
+def build_tool_registry(ports: Ports, *, settings: Settings | None = None) -> ToolRegistry:
+    """Build the registry with every native tool bound to ``ports``.
+
+    ``settings`` decides whether the ERP tools are registered: a deployment that selected
+    ``ERP_ADAPTER=none`` gets a registry without them. Without settings the full
+    catalogue is registered, which is what hand-wired components and tests expect.
+    """
+    erp_available = settings is None or settings.erp_adapter is not ErpAdapter.NONE
+    return ToolRegistry(native_tools(ports, erp_available=erp_available))
 
 
 __all__ = [
+    "ERP_TOOL_NAMES",
     "NATIVE_TOOL_NAMES",
     "ToolContext",
     "ToolError",

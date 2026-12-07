@@ -786,7 +786,7 @@ def build_agent_service(
     policy = policy or PermissionPolicy.from_yaml(
         Path(settings.business_config_dir) / "permissions.yaml"
     )
-    tools = registry or build_tool_registry(ports)
+    tools = registry or build_tool_registry(ports, settings=settings)
     for server, server_tools in (mcp_tools or {}).items():
         tools.register_langchain_tools(server, server_tools)
 

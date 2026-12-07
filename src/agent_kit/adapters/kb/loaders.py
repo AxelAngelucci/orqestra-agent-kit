@@ -18,6 +18,10 @@ Tabular formats (``.xlsx``, ``.xlsm``, ``.csv``, ``.tsv``) share one row-to-text
 the first row is the header, and every following row becomes a line
 ``column: value; column: value``. At most :data:`MAX_ROWS` rows per sheet (or file) are
 kept; the rest is dropped with a warning instead of flooding the retrieval index.
+
+A caller that needs the rows themselves instead of their prose form (the spreadsheet
+ERP adapter) reads them through :func:`read_table`, which returns a :class:`Table` with
+the same header and the same number text.
 """
 
 from __future__ import annotations
@@ -84,6 +88,44 @@ _BLANK_LINES = re.compile(r"\n\s*\n")
 
 class LoaderError(Exception):
     """A file cannot be read as its extension promises (corrupt or unsupported)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Table:
+    """The rows of one tabular file (or one workbook sheet), already rendered as text.
+
+    The first row of the source is the header; ``rows`` keeps every following row padded
+    to the header width, so ``records`` can zip them without guessing. Blank rows are
+    dropped and cells keep the text the file spells (``1999.99`` stays ``1999.99``).
+    """
+
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...] = ()
+
+    @classmethod
+    def from_rows(cls, rows: Iterable[Sequence[Any]]) -> Table:
+        """Build a table from raw rows (cells of any type), the first one being the header."""
+        rendered = [[cell_text(cell) for cell in row] for row in rows]
+        if not rendered:
+            return cls(header=())
+        header = tuple(rendered[0])
+        width = len(header)
+        body: list[tuple[str, ...]] = []
+        for row in rendered[1:]:
+            cells = tuple(row[:width]) + ("",) * max(0, width - len(row))
+            if not any(cells):
+                continue
+            body.append(cells)
+        return cls(header=header, rows=tuple(body))
+
+    def normalized_header(self) -> tuple[str, ...]:
+        """The header lowercased and stripped, the way the ERP layout names its columns."""
+        return tuple(cell.strip().casefold() for cell in self.header)
+
+    def records(self) -> list[dict[str, str]]:
+        """One mapping per row, keyed by the normalised column name."""
+        columns = self.normalized_header()
+        return [dict(zip(columns, row, strict=False)) for row in self.rows]
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,7 +311,7 @@ def _is_heading(paragraph: Any) -> bool:
 
 def _table_as_markdown(table: Any) -> str:
     """Render a docx table as a Markdown table (first row is the header)."""
-    rows = [[_cell_text(cell.text) for cell in row.cells] for row in table.rows]
+    rows = [[cell_text(cell.text) for cell in row.cells] for row in table.rows]
     if not rows:
         return ""
     header = rows[0]
@@ -282,14 +324,24 @@ def _table_as_markdown(table: Any) -> str:
 # ------------------------------------------------------------------ tabular formats
 
 
-def _load_xlsx(path: Path) -> list[RawDocument]:
-    """One document per sheet, each row rendered as ``column: value`` lines."""
+def open_workbook(path: Path) -> Any:
+    """Open a workbook read-only and value-only, or raise :class:`LoaderError`.
+
+    ``openpyxl`` is imported here so a deployment that never reads a workbook does not
+    pay for it, and an ``.xlsx`` that is really a zip of something else fails as a
+    :class:`LoaderError` instead of a library exception.
+    """
     from openpyxl import load_workbook  # type: ignore[import-untyped]
 
     try:
-        workbook = load_workbook(path, read_only=True, data_only=True)
+        return load_workbook(path, read_only=True, data_only=True)
     except Exception as error:
         raise LoaderError(f"cannot read workbook: {error}") from error
+
+
+def _load_xlsx(path: Path) -> list[RawDocument]:
+    """One document per sheet, each row rendered as ``column: value`` lines."""
+    workbook = open_workbook(path)
     try:
         documents: list[RawDocument] = []
         for sheet in workbook.worksheets:
@@ -340,12 +392,12 @@ def _rows_as_lines(rows: Iterable[Sequence[Any]], *, label: str) -> list[str]:
     header = next(iterator, None)
     if header is None:
         return []
-    columns = [_cell_text(value) or f"column {index + 1}" for index, value in enumerate(header)]
+    columns = [cell_text(value) or f"column {index + 1}" for index, value in enumerate(header)]
     lines: list[str] = []
     for row in iterator:
         pairs: list[str] = []
         for index, cell in enumerate(row):
-            value = _cell_text(cell)
+            value = cell_text(cell)
             if not value:
                 continue
             column = columns[index] if index < len(columns) else f"column {index + 1}"
@@ -361,6 +413,76 @@ def _rows_as_lines(rows: Iterable[Sequence[Any]], *, label: str) -> list[str]:
     return lines
 
 
+#: Extensions :func:`read_table` reads as a delimited file (single table).
+DELIMITED_EXTENSIONS: frozenset[str] = frozenset({".csv", ".tsv"})
+
+#: Extensions :func:`read_table` reads as a workbook (one table per sheet).
+WORKBOOK_EXTENSIONS: frozenset[str] = frozenset({".xlsx", ".xlsm"})
+
+
+def read_table(path: Path, *, sheet: str | None = None) -> Table:
+    """Read one delimited file, or one sheet of a workbook, as a :class:`Table`.
+
+    Args:
+        path: file to read.
+        sheet: sheet to read in a workbook; delimited files have no sheets and reject it.
+
+    Raises:
+        LoaderError: when the file is missing, its format is not tabular, or it is corrupt.
+        LookupError: when the workbook has no sheet called ``sheet``.
+    """
+    suffix = path.suffix.casefold()
+    if not path.is_file():
+        raise LoaderError(f"file not found: {path}")
+    if suffix in DELIMITED_EXTENSIONS:
+        if sheet is not None:
+            raise LoaderError(f"{path.name} is not a workbook, it has no {sheet!r} sheet")
+        return _delimited_table(path)
+    if suffix in WORKBOOK_EXTENSIONS:
+        return _workbook_table(path, sheet)
+    formats = _supported(DELIMITED_EXTENSIONS | WORKBOOK_EXTENSIONS)
+    raise LoaderError(f"unsupported table format: {path.name} (use {formats})")
+
+
+def _delimited_table(path: Path) -> Table:
+    """One delimited file as a table (sniffed delimiter, exact cell text)."""
+    text = decode_text(path)
+    delimiter = _sniff_delimiter(text, path.suffix.casefold())
+    try:
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    except csv.Error as error:
+        raise LoaderError(f"cannot read delimited file: {error}") from error
+    return Table.from_rows(rows)
+
+
+def _workbook_table(path: Path, sheet: str | None) -> Table:
+    """One sheet of a workbook as a table; the sheet name is matched case-insensitively."""
+    workbook = open_workbook(path)
+    try:
+        names = list(workbook.sheetnames)
+        if sheet is None:
+            if not names:
+                raise LookupError(f"{path.name} has no sheets")
+            chosen = names[0]
+        else:
+            wanted = sheet.strip().casefold()
+            matches = [title for title in names if title.strip().casefold() == wanted]
+            if not matches:
+                raise LookupError(
+                    f"{path.name} has no {sheet!r} sheet; found {', '.join(names) or 'none'}"
+                )
+            chosen = matches[0]
+        worksheet = workbook[chosen]
+        return Table.from_rows(worksheet.iter_rows(values_only=True))
+    finally:
+        workbook.close()
+
+
+def _supported(extensions: Iterable[str]) -> str:
+    """Render a set of extensions for an error message."""
+    return ", ".join(sorted(extensions))
+
+
 # ------------------------------------------------------------------------------- json
 
 
@@ -374,7 +496,7 @@ def _load_json(path: Path) -> list[RawDocument]:
         return [_object_document(path, payload)]
     if isinstance(payload, list):
         return [_object_document(path, item, index=index) for index, item in enumerate(payload, 1)]
-    return [RawDocument(title=path.stem, text=_cell_text(payload), source=path.name)]
+    return [RawDocument(title=path.stem, text=cell_text(payload), source=path.name)]
 
 
 def _load_jsonl(path: Path) -> list[RawDocument]:
@@ -400,7 +522,7 @@ def _object_document(
         text = "\n".join(_flatten(item))
     else:
         title = f"{path.stem} #{index}" if index else path.stem
-        text = _cell_text(item)
+        text = cell_text(item)
     return RawDocument(title=title, text=text, source=path.name, section=section)
 
 
@@ -423,7 +545,7 @@ def _flatten(mapping: dict[str, Any], prefix: str = "") -> list[str]:
         elif isinstance(value, (list, tuple)):
             lines.extend(_flatten_sequence(value, label))
         else:
-            text = _cell_text(value)
+            text = cell_text(value)
             if text:
                 lines.append(f"{label}: {text}")
     return lines
@@ -439,7 +561,7 @@ def _flatten_sequence(values: Sequence[Any], label: str) -> list[str]:
         elif isinstance(item, (list, tuple)):
             lines.extend(_flatten_sequence(item, item_label))
         else:
-            text = _cell_text(item)
+            text = cell_text(item)
             if text:
                 lines.append(f"{item_label}: {text}")
     return lines
@@ -457,7 +579,7 @@ def decode_text(path: Path) -> str:
         return data.decode("latin-1")
 
 
-def _cell_text(value: Any) -> str:
+def cell_text(value: Any) -> str:
     """Render a scalar the way the source file spells it (prices keep every digit)."""
     if value is None:
         return ""
@@ -496,15 +618,21 @@ _LOADERS: dict[str, Callable[[Path], list[RawDocument]]] = {
 
 
 __all__ = [
+    "DELIMITED_EXTENSIONS",
     "HEADING_STYLES",
     "MAX_CHARS",
     "MAX_ROWS",
     "SUPPORTED_EXTENSIONS",
     "TITLE_KEYS",
+    "WORKBOOK_EXTENSIONS",
     "LoaderError",
     "RawDocument",
+    "Table",
+    "cell_text",
     "decode_text",
     "extract_documents",
     "first_line",
+    "open_workbook",
     "paragraph_chunks",
+    "read_table",
 ]

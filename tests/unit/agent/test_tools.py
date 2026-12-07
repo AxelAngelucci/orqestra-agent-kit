@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from tests.unit.agent.support import make_ports, ref
 
+from agent_kit.agent.prompts import PromptLibrary
 from agent_kit.agent.tools import (
+    ERP_TOOL_NAMES,
     NATIVE_TOOL_NAMES,
     ToolContext,
     ToolError,
     ToolRegistry,
     build_tool_registry,
 )
+from agent_kit.config import ErpAdapter, Settings
 
 START = datetime(2026, 1, 16, 9, 0, tzinfo=UTC)
 END = datetime(2026, 1, 16, 12, 0, tzinfo=UTC)
@@ -260,3 +264,59 @@ def test_quote_schema_rejects_a_non_positive_quantity(registry: ToolRegistry) ->
 
     assert problem is not None
     assert "quantity" in problem
+
+
+class TestErpOptional:
+    """A deployment without an ERP hides its tools and tells the model to escalate."""
+
+    def test_the_six_erp_tools_are_documented(self) -> None:
+        erp_tools = tuple(name for name in NATIVE_TOOL_NAMES if name.startswith("erp_"))
+
+        assert erp_tools == ERP_TOOL_NAMES
+        assert len(ERP_TOOL_NAMES) == 6
+
+    def test_a_deployment_without_an_erp_registers_no_erp_tool(self) -> None:
+        registry = build_tool_registry(
+            make_ports(), settings=Settings(_env_file=None, erp_adapter=ErpAdapter.NONE)
+        )
+
+        assert registry.names(), "the rest of the tools stay available"
+        for name in ERP_TOOL_NAMES:
+            assert name not in registry
+        assert not any(name.startswith("erp_") for name in registry.names())
+
+    def test_every_other_erp_adapter_keeps_the_erp_tools(self) -> None:
+        for adapter in (ErpAdapter.MEMORY, ErpAdapter.EXCEL, ErpAdapter.SHEETS, ErpAdapter.REST):
+            registry = build_tool_registry(
+                make_ports(),
+                settings=Settings(
+                    _env_file=None,
+                    erp_adapter=adapter,
+                    erp_file_path="config/erp/productos.example.csv",
+                    erp_sheets_spreadsheet_id="sheet-123",
+                    erp_sheets_credentials_file="/srv/key.json",
+                    erp_base_url="https://erp.example.com/api",
+                    erp_config_path="config/erp/rest.example.yaml",
+                ),
+            )
+
+            for name in ERP_TOOL_NAMES:
+                assert name in registry, f"{adapter.value} keeps {name}"
+
+    def test_the_decider_prompt_escalates_when_the_erp_tools_are_absent(self) -> None:
+        prompts = PromptLibrary.load(Path(__file__).resolve().parents[3] / "prompts")
+
+        text = prompts.render(
+            "decidir",
+            herramientas="",
+            procedimientos="",
+            lead="",
+            cliente="",
+        )
+
+        assert "el ERP conectado" in text
+        assert "handoff" in text
+        assert "stock" in text
+        assert "precios" in text
+        assert "saldo" in text
+        assert "resumen" in text

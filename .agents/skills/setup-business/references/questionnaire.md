@@ -62,9 +62,13 @@ Explain: `memory` = works now with demo data, nothing to connect. Real integrati
 | --- | --- |
 | ¿Dónde guardan sus clientes hoy? (nada / Chatwoot / HubSpot) | `CRM_ADAPTER` (`memory`, `chatwoot`, `hubspot`) |
 | HubSpot: token de la cuenta | `HUBSPOT_API_TOKEN` |
-| ¿Dónde está el stock, los precios y las facturas? (nada / un sistema con API REST) | `ERP_ADAPTER` (`memory` or `rest`) |
-| ERP: dirección base, clave de API, archivo con el mapeo de endpoints | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` (copy `config/erp/rest.example.yaml`) |
-| Demo data for the memory ERP | `config/erp/memory.yaml` |
+| ¿Querés que el agente consulte stock, precios o saldos? (No / un Excel en Drive / un archivo Excel o CSV / tu sistema por API) | `ERP_ADAPTER` (`none`, `sheets`, `excel` or `rest`; `memory` deja los datos de demo) |
+| No tiene ERP: el agente no inventa nada, deriva el pedido a una persona | `ERP_ADAPTER=none` (no necesita ninguna otra variable) |
+| Excel en Drive: nombre del archivo, id de la planilla (está en la dirección, entre `/d/` y `/edit`) y archivo JSON de la cuenta de servicio con la que se comparte | `ERP_SHEETS_SPREADSHEET_ID`, `ERP_SHEETS_CREDENTIALS_FILE` (por defecto `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`) |
+| Excel o CSV: ruta del archivo que subió el usuario (las tres hojas o una sola tabla de productos, ver `config/erp/README.md`) | `ERP_FILE_PATH` (por ejemplo `config/erp/productos.csv`) |
+| Cada cuántos segundos el agente vuelve a leer la planilla o el archivo | `ERP_RELOAD_SECONDS` (por defecto `300`) |
+| Sistema con API REST: dirección base, clave de API y archivo con el mapeo de endpoints | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` (copy `config/erp/rest.example.yaml`) |
+| Datos de demo del ERP en memoria | `config/erp/memory.yaml` |
 | ¿Cómo agendan turnos? (nada / Google Calendar) | `CALENDAR_ADAPTER` (`memory` or `google`) |
 | Google: archivo de cuenta de servicio, id del calendario | `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` |
 | ¿Tienen documentos con garantías, trámites, precios, preguntas frecuentes? | `config/knowledge/` (one file per topic: markdown, text, PDF, Word, Excel, CSV/TSV, JSON or JSONL; the folder's `README.md` explains the rules), `KB_ADAPTER` (`memory`). After copying the files, run `uv run python -m agent_kit.adapters.kb config/knowledge` and show the report: skipped files name the reason |

@@ -21,7 +21,7 @@ What ships, and what it is for:
 | Port | Adapter | Selection | Credentials |
 |---|---|---|---|
 | CRM | `memory` (dictionary), `chatwoot` (contacts as CRM), `hubspot` | `CRM_ADAPTER=memory\|chatwoot\|hubspot` | none / Chatwoot / `HUBSPOT_API_TOKEN` |
-| ERP | `memory` (demo catalogue), `rest` (config-driven) | `ERP_ADAPTER=memory\|rest` | none / `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` |
+| ERP | `memory` (demo catalogue), `none` (no ERP), `excel` (workbook or CSV), `sheets` (Google spreadsheet), `rest` (config-driven) | `ERP_ADAPTER=memory\|none\|excel\|sheets\|rest` | none / `ERP_FILE_PATH` / `ERP_SHEETS_SPREADSHEET_ID`, `ERP_SHEETS_CREDENTIALS_FILE` / `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` |
 | Calendar | `memory` (30-minute grid), `google` | `CALENDAR_ADAPTER=memory\|google` | none / `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` |
 | KnowledgeBase | `inmemory` (markdown, text, PDF, Word, Excel, CSV, JSON) | `KB_ADAPTER=memory` | none (embeddings only when `LLM_API_KEY` is set) |
 
@@ -54,7 +54,75 @@ shares the REST client with the inbox adapter when both are enabled. It depends 
 contacts slice of the API through the `ChatwootContactsAPI` protocol, so it never imports
 the inbox package.
 
-## ERP — generic REST/OpenAPI (`ERP_ADAPTER=rest`)
+## ERP (optional: `none`, `excel`, `sheets` or `rest`)
+
+The ERP is the one port a business often does not have. `ERP_ADAPTER` therefore has four
+useful answers, and the default demo catalogue (`memory`) for a deployment that just wants
+to see the agent work:
+
+| Value | Reads from | Needs |
+|---|---|---|
+| `none` | nowhere | nothing |
+| `excel` | an `.xlsx` workbook with three tabs, or a `.csv`/`.tsv` products table | `ERP_FILE_PATH` |
+| `sheets` | the same three tabs in a Google spreadsheet | `ERP_SHEETS_SPREADSHEET_ID`, `ERP_SHEETS_CREDENTIALS_FILE` (defaults to `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`) |
+| `rest` | any HTTP API | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` |
+
+### No ERP at all (`ERP_ADAPTER=none`)
+
+`adapters/erp/none.py` refuses every port method with `LookupError("ERP no configurado: …")`,
+so a tool call can never come back with invented stock, prices, orders or balances. Two
+further pieces keep the model honest:
+
+- `build_tool_registry(ports, settings=…)` registers no `erp_*` tool, so the decision
+  prompt does not offer them at all (`ERP_TOOL_NAMES` lists the six);
+- `prompts/decidir.md` tells the model that when the tool list carries no ERP tool the
+  business has no ERP, and that it must hand the conversation to a person with a
+  one-line summary of the missing fact; `prompts/consultar-erp.md` repeats the rule for
+  the ERP consultant answers.
+
+No credential is required, and the rest of the agent (channels, CRM, calendar,
+knowledge base) works unchanged.
+
+### Spreadsheet ERP (`ERP_ADAPTER=excel` / `sheets`)
+
+Both adapters read the same layout and turn it into the catalogue `MemoryERP` already
+serves (`adapters/erp/layout.py`), so quotes and orders created by the agent keep working:
+
+| Tab | Columns |
+|---|---|
+| `productos` | `sku` (required), `nombre`, `stock`, `precio` (required), `moneda` |
+| `pedidos` | `id` (required), `cliente`, `estado`, `total` |
+| `saldos` | `cliente` (required), `saldo` (required), `moneda` |
+
+Tab and column names are matched case-insensitively, the first row is the header, and every
+amount is parsed from the text the file spells (`21500.00` stays `21500.00`). A missing tab
+raises `LookupError` naming it; a missing required column or a blank required cell raises
+`ValueError` naming it — the adapters never guess a price or a balance. An empty `stock`
+cell counts as zero.
+
+```bash
+ERP_ADAPTER=excel ERP_FILE_PATH=config/erp/productos.example.csv
+ERP_ADAPTER=excel ERP_FILE_PATH=/srv/erp/stock.xlsx     # the three tabs
+```
+
+A `.csv`/`.tsv` file is a single `productos` table (separator sniffed, UTF-8 or Latin-1):
+the stopgap for a business whose stock lives in a spreadsheet export. `read_table` in
+`adapters/kb/loaders.py` is the shared reader (it returns the rows as text, the same
+renderer the knowledge base uses).
+
+`ERP_ADAPTER=sheets` reads the tabs with the Sheets API v4 `values.get`, authenticated with
+the service-account JWT flow (`adapters/erp/service_account.py`, the same four steps as the
+calendar adapter; no Google client libraries). Share the spreadsheet with the service
+account's `client_email` (read-only is enough) and copy the id from the URL (between `/d/`
+and `/edit`). The tabs are cached for `ERP_RELOAD_SECONDS` (default 300).
+
+Reloading is what makes a spreadsheet usable in production: `ExcelERP` re-reads the file
+when its modification time changed and at most once per `ERP_RELOAD_SECONDS`; `SheetsERP`
+fetches the tabs again when that window elapsed. `ERP_RELOAD_SECONDS=0` checks on every
+call. Quotes and orders already created survive a reload. `config/erp/README.md` documents
+the layout in Spanish, for the person who owns the sheet.
+
+### Generic REST/OpenAPI (`ERP_ADAPTER=rest`)
 
 Nothing about a concrete ERP is compiled in: `adapters/erp/rest.py` reads a YAML mapping.
 
@@ -155,8 +223,9 @@ it is business content).
 **Recommendation:** documents belong in the knowledge base (what a policy says, how a procedure
 works, what is included in a service); live numbers belong to the ERP. Prices, stock and order
 status change every day and the agent must read them from `ports.erp`, not from a copy. When the
-business has no ERP yet, a `precios.csv` in this folder is a valid stopgap: it keeps the exact
-price text, and switching to `ERP_ADAPTER=rest` later needs no change to the documents.
+business has no ERP yet, point `ERP_ADAPTER=excel` at its price list (`config/erp/README.md`):
+that keeps the exact price text and every tool working, and switching to `sheets` or `rest` later
+needs no change to the documents.
 
 ## External MCP servers
 

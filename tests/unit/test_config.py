@@ -230,3 +230,81 @@ class TestBusinessTimezone:
     def test_an_unknown_zone_is_rejected(self) -> None:
         with pytest.raises(ValidationError, match="business_timezone"):
             Settings(_env_file=None, business_timezone="Marte/Olympus")
+
+
+class TestErpOptions:
+    def test_the_available_erp_adapters(self) -> None:
+        assert {adapter.value for adapter in ErpAdapter} == {
+            "memory",
+            "none",
+            "excel",
+            "sheets",
+            "rest",
+        }
+
+    def test_none_needs_no_credentials(self) -> None:
+        settings = Settings(_env_file=None, erp_adapter=ErpAdapter.NONE)
+
+        assert settings.erp_file_path is None
+        assert settings.erp_sheets_spreadsheet_id is None
+        assert settings.erp_configured is False
+
+    def test_any_other_erp_adapter_counts_as_configured(self) -> None:
+        assert Settings(_env_file=None).erp_configured is True
+
+    def test_excel_requires_a_file_path(self) -> None:
+        with pytest.raises(ValidationError, match="erp_file_path"):
+            Settings(_env_file=None, erp_adapter=ErpAdapter.EXCEL)
+
+    def test_excel_requires_a_spreadsheet_extension(self) -> None:
+        with pytest.raises(ValidationError, match="erp_file_path"):
+            Settings(_env_file=None, erp_adapter=ErpAdapter.EXCEL, erp_file_path="stock.json")
+
+    def test_excel_accepts_a_csv(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            erp_adapter=ErpAdapter.EXCEL,
+            erp_file_path="config/erp/productos.example.csv",
+        )
+
+        assert settings.erp_file_path == "config/erp/productos.example.csv"
+
+    def test_sheets_requires_a_spreadsheet_id(self) -> None:
+        with pytest.raises(ValidationError, match="erp_sheets_spreadsheet_id"):
+            Settings(_env_file=None, erp_adapter=ErpAdapter.SHEETS)
+
+    def test_sheets_requires_credentials(self) -> None:
+        with pytest.raises(ValidationError, match="erp_sheets_credentials_file"):
+            Settings(
+                _env_file=None,
+                erp_adapter=ErpAdapter.SHEETS,
+                erp_sheets_spreadsheet_id="sheet-123",
+            )
+
+    def test_sheets_credentials_fall_back_to_the_google_service_account(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            erp_adapter=ErpAdapter.SHEETS,
+            erp_sheets_spreadsheet_id="sheet-123",
+            google_service_account_json_path="/srv/google.json",
+        )
+
+        assert settings.erp_sheets_credentials == "/srv/google.json"
+
+    def test_sheets_prefers_its_own_credentials_file(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            erp_adapter=ErpAdapter.SHEETS,
+            erp_sheets_spreadsheet_id="sheet-123",
+            erp_sheets_credentials_file="/srv/sheets.json",
+            google_service_account_json_path="/srv/google.json",
+        )
+
+        assert settings.erp_sheets_credentials == "/srv/sheets.json"
+
+    def test_reload_seconds_default_to_five_minutes(self) -> None:
+        assert Settings(_env_file=None).erp_reload_seconds == 300
+
+    def test_reload_seconds_cannot_be_negative(self) -> None:
+        with pytest.raises(ValidationError, match="erp_reload_seconds"):
+            Settings(_env_file=None, erp_reload_seconds=-1)

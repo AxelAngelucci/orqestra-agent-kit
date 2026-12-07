@@ -30,8 +30,11 @@ from agent_kit.adapters.channels.whatsapp_meta.gateway import MetaWhatsAppGatewa
 from agent_kit.adapters.crm.chatwoot.crm import ChatwootCRM
 from agent_kit.adapters.crm.hubspot.crm import HubSpotCRM
 from agent_kit.adapters.crm.memory import MemoryCRM
+from agent_kit.adapters.erp.excel import ExcelERP
 from agent_kit.adapters.erp.memory import MemoryERP
+from agent_kit.adapters.erp.none import NoERP
 from agent_kit.adapters.erp.rest import RestERP
+from agent_kit.adapters.erp.sheets import SheetsERP
 from agent_kit.adapters.inbox.chatwoot.gateway import ChatwootWhatsAppGateway
 from agent_kit.adapters.inbox.chatwoot.inbox import ChatwootInbox
 from agent_kit.adapters.inbox.chatwoot.refs import DefaultRefResolver
@@ -53,6 +56,7 @@ from agent_kit.adapters.store.postgres import (
     PostgresScheduler,
 )
 from agent_kit.agent.service import AgentService
+from agent_kit.agent.tools import ERP_TOOL_NAMES
 from agent_kit.composition import (
     aclose_http_client,
     build_ports,
@@ -66,6 +70,7 @@ from agent_kit.ports import Ports
 
 REPO_CONFIG = Path(__file__).resolve().parents[2] / "config"
 ERP_MAPPING = REPO_CONFIG / "erp" / "rest.example.yaml"
+EXCEL_ERP_FILE = REPO_CONFIG / "erp" / "productos.example.csv"
 
 CHATWOOT: dict[str, Any] = {
     "chatwoot_base_url": "https://chatwoot.example.com",
@@ -172,6 +177,46 @@ class TestAdapterSelection:
         assert isinstance(ports.inbox, ChatwootInbox)
         assert ports.crm.client is ports.inbox.client
         assert ports.crm.client.base_url == CHATWOOT["chatwoot_base_url"]
+
+    async def test_none_erp(self, http: httpx.AsyncClient) -> None:
+        ports = build_ports(wiring(erp_adapter="none"), http=http)
+
+        assert isinstance(ports.erp, NoERP)
+
+    async def test_excel_erp(self, http: httpx.AsyncClient) -> None:
+        ports = build_ports(
+            wiring(erp_adapter="excel", erp_file_path=str(EXCEL_ERP_FILE)), http=http
+        )
+
+        assert isinstance(ports.erp, ExcelERP)
+        level = await ports.erp.stock("sedan-comfort")
+        assert level.quantity == 3
+
+    async def test_sheets_erp(self, http: httpx.AsyncClient, service_account_file: Path) -> None:
+        ports = build_ports(
+            wiring(
+                erp_adapter="sheets",
+                erp_sheets_spreadsheet_id="sheet-123",
+                erp_sheets_credentials_file=str(service_account_file),
+            ),
+            http=http,
+        )
+
+        assert isinstance(ports.erp, SheetsERP)
+
+    async def test_sheets_erp_reuses_the_google_service_account(
+        self, http: httpx.AsyncClient, service_account_file: Path
+    ) -> None:
+        ports = build_ports(
+            wiring(
+                erp_adapter="sheets",
+                erp_sheets_spreadsheet_id="sheet-123",
+                google_service_account_json_path=str(service_account_file),
+            ),
+            http=http,
+        )
+
+        assert isinstance(ports.erp, SheetsERP)
 
     async def test_rest_erp(self, http: httpx.AsyncClient) -> None:
         ports = build_ports(
@@ -335,6 +380,24 @@ class TestRuntime:
 
         assert wired_ports is ports
         assert service.ports is ports
+
+    async def test_build_runtime_without_an_erp_registers_no_erp_tool(
+        self, http: httpx.AsyncClient
+    ) -> None:
+        _, service = await build_runtime(wiring(erp_adapter="none"), http=http)
+
+        assert isinstance(service.ports.erp, NoERP)
+        assert service.tools.names(), "the rest of the tools stay available"
+        for name in ERP_TOOL_NAMES:
+            assert name not in service.tools
+
+    async def test_build_runtime_with_an_erp_registers_the_erp_tools(
+        self, http: httpx.AsyncClient
+    ) -> None:
+        _, service = await build_runtime(wiring(), http=http)
+
+        for name in ERP_TOOL_NAMES:
+            assert name in service.tools
 
 
 class TestWorkerDefaultFactories:

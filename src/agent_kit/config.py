@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
@@ -47,10 +48,17 @@ class CrmAdapter(StrEnum):
 
 
 class ErpAdapter(StrEnum):
-    """Selectable ``ERP`` implementations."""
+    """Selectable ``ERP`` implementations (``none`` when the business has no ERP)."""
 
     MEMORY = "memory"
+    NONE = "none"
+    EXCEL = "excel"
+    SHEETS = "sheets"
     REST = "rest"
+
+
+#: Extensions ``ERP_ADAPTER=excel`` reads (a workbook carries the three tabs, a CSV one table).
+ERP_FILE_EXTENSIONS: frozenset[str] = frozenset({".xlsx", ".xlsm", ".csv", ".tsv"})
 
 
 class CalendarAdapter(StrEnum):
@@ -164,6 +172,14 @@ class Settings(BaseSettings):
     erp_base_url: str | None = None
     erp_api_key: OptionalSecret = None
     erp_config_path: str = "config/erp/rest.yaml"
+    #: Spreadsheet read by ``ERP_ADAPTER=excel`` (``.xlsx``/``.xlsm`` workbook or CSV/TSV).
+    erp_file_path: str | None = None
+    #: Spreadsheet id read by ``ERP_ADAPTER=sheets`` (from the sheet URL).
+    erp_sheets_spreadsheet_id: str | None = None
+    #: Service-account key for the Sheets API; falls back to the Google Calendar one.
+    erp_sheets_credentials_file: str | None = None
+    #: Seconds a spreadsheet ERP trusts its snapshot before checking it again.
+    erp_reload_seconds: int = Field(default=300, ge=0)
 
     # --- Persistence -------------------------------------------------------
     postgres_dsn: str = "postgresql+asyncpg://agent_kit:agent_kit@postgres:5432/agent_kit"
@@ -226,6 +242,23 @@ class Settings(BaseSettings):
             self._require("crm_adapter=hubspot", hubspot_api_token=self.hubspot_api_token)
         if self.erp_adapter is ErpAdapter.REST:
             self._require("erp_adapter=rest", erp_base_url=self.erp_base_url)
+        if self.erp_adapter is ErpAdapter.EXCEL:
+            self._require("erp_adapter=excel", erp_file_path=self.erp_file_path)
+            suffix = Path(self.erp_file_path or "").suffix.casefold()
+            if suffix not in ERP_FILE_EXTENSIONS:
+                raise ValueError(
+                    "erp_file_path must be one of "
+                    f"{', '.join(sorted(ERP_FILE_EXTENSIONS))}, got {self.erp_file_path!r}"
+                )
+        if self.erp_adapter is ErpAdapter.SHEETS:
+            self._require(
+                "erp_adapter=sheets", erp_sheets_spreadsheet_id=self.erp_sheets_spreadsheet_id
+            )
+            if not self.erp_sheets_credentials:
+                raise ValueError(
+                    "erp_adapter=sheets requires erp_sheets_credentials_file "
+                    "or google_service_account_json_path"
+                )
         if self.calendar_adapter is CalendarAdapter.GOOGLE:
             self._require(
                 "calendar_adapter=google",
@@ -293,6 +326,16 @@ class Settings(BaseSettings):
         return bool(self.erp_base_url)
 
     @property
+    def erp_configured(self) -> bool:
+        """Whether the deployment has an ERP at all (``none`` means it does not)."""
+        return self.erp_adapter is not ErpAdapter.NONE
+
+    @property
+    def erp_sheets_credentials(self) -> str | None:
+        """Service-account key the Sheets API uses, shared with the calendar by default."""
+        return self.erp_sheets_credentials_file or self.google_service_account_json_path
+
+    @property
     def email_configured(self) -> bool:
         """Whether IMAP and SMTP accounts are configured."""
         return bool(self.imap_host and self.imap_user and self.smtp_host and self.email_from)
@@ -315,6 +358,7 @@ def get_settings() -> Settings:
 
 
 __all__ = [
+    "ERP_FILE_EXTENSIONS",
     "AppEnv",
     "CalendarAdapter",
     "CrmAdapter",
