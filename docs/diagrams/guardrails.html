@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Los guardrails · Agent Kit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #131209;
+    --accent: #4CC38A;
+    --accent-light: #6BD3A1;
+    --text: #F4F3EE;
+    --muted: #A3A29C;
+    --amber: #E8A33D;
+    --border: #2A2A20;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); }
+  body { width: 1600px; height: 1000px; overflow: hidden; }
+  svg { display: block; }
+  .sans { font-family: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  .mono { font-family: 'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace; }
+</style>
+</head>
+<body>
+<svg width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="guardrails-title guardrails-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="guardrails-title">Los guardrails: cuatro etapas, tres salidas y un log de auditoría</title>
+  <desc id="guardrails-desc">Un mensaje entra por la izquierda y cruza cuatro carriles: entrada, modelo, herramienta y salida. Cada carril lista sus guardrails. El camino verde permite y sigue, el ámbar deriva a una persona en Chatwoot y el rojo descarta el mensaje. Toda decisión cae en el log de auditoría como un evento guardrail.</desc>
+  <defs>
+    <radialGradient id="guardrails-glow" cx="50%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#4CC38A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4CC38A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="guardrails-rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2A2A20" stop-opacity="0"/>
+      <stop offset="10%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="90%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#2A2A20" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="guardrails-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4CC38A"/>
+    </marker>
+    <marker id="guardrails-arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#E8A33D"/>
+    </marker>
+    <marker id="guardrails-arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#A3A29C"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#131209"/>
+  <ellipse cx="800" cy="480" rx="780" ry="380" fill="url(#guardrails-glow)"/>
+
+  <!-- header -->
+  <image href="../img/orqestra-wordmark.png" x="48" y="36" height="28" width="143" preserveAspectRatio="xMinYMin meet"/>
+  <text x="1552" y="56" class="mono" fill="#A3A29C" font-size="12" letter-spacing="0.20em" text-anchor="end">AGENT KIT · GUARDRAILS</text>
+  <text x="48" y="126" class="sans" fill="#F4F3EE" font-size="40" font-weight="600" letter-spacing="-0.01em">Los guardrails</text>
+  <text x="48" y="158" class="mono" fill="#A3A29C" font-size="14">Cuatro etapas, tres salidas. Cada decisión queda en la auditoría, sin excepción.</text>
+
+  <!-- arrows first -->
+  <g fill="none" stroke-width="1.4">
+    <!-- the message crosses the four stages -->
+    <path d="M168,222 H196" stroke="#4CC38A" marker-end="url(#guardrails-arrow-accent)"/>
+    <path d="M508,222 H536" stroke="#4CC38A" marker-end="url(#guardrails-arrow-accent)"/>
+    <path d="M848,222 H876" stroke="#4CC38A" marker-end="url(#guardrails-arrow-accent)"/>
+    <path d="M1188,222 H1216" stroke="#4CC38A" marker-end="url(#guardrails-arrow-accent)"/>
+    <!-- outcomes: one lane each -->
+    <path d="M352,616 V692" stroke="#E8A33D" stroke-width="1.6" marker-end="url(#guardrails-arrow-amber)"/>
+    <path d="M692,616 V692" stroke="#E8A33D" stroke-width="1.6" marker-end="url(#guardrails-arrow-amber)"/>
+    <path d="M1372,368 V692" stroke="#4CC38A" marker-end="url(#guardrails-arrow-accent)"/>
+    <!-- every decision reaches the audit log -->
+    <path d="M352,756 V812" stroke="#A3A29C" stroke-width="1" marker-end="url(#guardrails-arrow-muted)"/>
+    <path d="M692,756 V812" stroke="#A3A29C" stroke-width="1" marker-end="url(#guardrails-arrow-muted)"/>
+    <path d="M1032,368 V812" stroke="#A3A29C" stroke-width="1" marker-end="url(#guardrails-arrow-muted)"/>
+    <path d="M1372,756 V812" stroke="#A3A29C" stroke-width="1" marker-end="url(#guardrails-arrow-muted)"/>
+  </g>
+
+  <!-- arrow labels -->
+  <g class="mono" font-size="10.5" letter-spacing="0.10em">
+    <rect x="76" y="196" width="84" height="14" rx="2" fill="#131209"/>
+    <text x="118" y="207" fill="#4CC38A" text-anchor="middle">UN MENSAJE</text>
+
+    <text x="364" y="654" fill="#E8A33D">BLOCK</text>
+    <text x="704" y="654" fill="#E8A33D">HANDOFF</text>
+    <text x="1384" y="520" fill="#4CC38A">PERMITE</text>
+
+    <rect x="352" y="780" width="126" height="14" rx="2" fill="#131209"/>
+    <text x="358" y="791" fill="#A3A29C">CADA DECISIÓN</text>
+  </g>
+
+  <!-- entry -->
+  <rect x="48" y="196" width="120" height="52" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="64" y="219" class="sans" fill="#F4F3EE" font-size="13.5" font-weight="600">Mensaje</text>
+  <text x="64" y="236" class="mono" fill="#A3A29C" font-size="9.5">WhatsApp · mail · SMS</text>
+
+  <!-- lane headers -->
+  <rect x="196" y="200" width="312" height="44" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="216" y="220" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Entrada</text>
+  <text x="216" y="236" class="mono" fill="#A3A29C" font-size="10">antes del grafo · inbound</text>
+
+  <rect x="536" y="200" width="312" height="44" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="556" y="220" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Modelo</text>
+  <text x="556" y="236" class="mono" fill="#A3A29C" font-size="10">alrededor de cada llamada · model</text>
+
+  <rect x="876" y="200" width="312" height="44" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="896" y="220" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Herramienta</text>
+  <text x="896" y="236" class="mono" fill="#A3A29C" font-size="10">antes de cada tool · tool</text>
+
+  <rect x="1216" y="200" width="312" height="44" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1236" y="220" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Salida</text>
+  <text x="1236" y="236" class="mono" fill="#A3A29C" font-size="10">antes de guardar y enviar · outbound</text>
+
+  <!-- lane 1: entrada -->
+  <rect x="216" y="264" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="281" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">webhook_authenticity</text>
+  <text x="232" y="296" class="mono" fill="#A3A29C" font-size="9.5">firma HMAC del canal</text>
+
+  <rect x="216" y="316" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="333" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">blocked_contacts</text>
+  <text x="232" y="348" class="mono" fill="#A3A29C" font-size="9.5">blocked_contacts: [teléfonos, mails]</text>
+
+  <rect x="216" y="368" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="385" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">human_in_control</text>
+  <text x="232" y="400" class="mono" fill="#A3A29C" font-size="9.5">conversación OPEN la toma el equipo</text>
+
+  <rect x="216" y="420" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="437" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">rate_limit</text>
+  <text x="232" y="452" class="mono" fill="#A3A29C" font-size="9.5">30 por cliente/día · 200 por conversación</text>
+
+  <rect x="216" y="472" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="489" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">availability</text>
+  <text x="232" y="504" class="mono" fill="#A3A29C" font-size="9.5">agent_availability · horario del equipo</text>
+
+  <rect x="216" y="524" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="541" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">abuse + off_topic</text>
+  <text x="232" y="556" class="mono" fill="#A3A29C" font-size="9.5">abuse_keywords · off_topic_keywords</text>
+
+  <rect x="216" y="576" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="593" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">erp_availability</text>
+  <text x="232" y="608" class="mono" fill="#A3A29C" font-size="9.5">ERP_ADAPTER=none · erp_request_keywords</text>
+
+  <!-- lane 2: modelo -->
+  <rect x="556" y="264" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="572" y="281" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">loop cap</text>
+  <text x="572" y="296" class="mono" fill="#A3A29C" font-size="9.5">MAX_ITERATIONS = 4 por turno</text>
+
+  <rect x="556" y="316" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="572" y="333" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">timeout + error</text>
+  <text x="572" y="348" class="mono" fill="#A3A29C" font-size="9.5">llm_timeout_seconds = 30</text>
+
+  <rect x="556" y="368" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="572" y="385" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">techo diario</text>
+  <text x="572" y="400" class="mono" fill="#A3A29C" font-size="9.5">max_model_calls_per_day = 2000</text>
+
+  <!-- lane 3: herramienta -->
+  <rect x="896" y="264" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="912" y="281" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">tool_permissions</text>
+  <text x="912" y="296" class="mono" fill="#A3A29C" font-size="9.5">permissions.yaml · auto / umbral / blocked</text>
+
+  <rect x="896" y="316" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="912" y="333" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">hooks PRE / POST</text>
+  <text x="912" y="348" class="mono" fill="#A3A29C" font-size="9.5">esquema, umbral y registro de la llamada</text>
+
+  <!-- lane 4: salida -->
+  <rect x="1236" y="264" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1252" y="281" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">honesty</text>
+  <text x="1252" y="296" class="mono" fill="#A3A29C" font-size="9.5">honesty_denial_phrases · reescribe una vez</text>
+
+  <rect x="1236" y="316" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1252" y="333" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">reply_length</text>
+  <text x="1252" y="348" class="mono" fill="#A3A29C" font-size="9.5">max_reply_chars = 4096 · corta en oración</text>
+
+  <!-- outcomes -->
+  <rect x="196" y="692" width="312" height="64" rx="6" fill="#20100D" stroke="#B4462F" stroke-width="1.2"/>
+  <text x="216" y="717" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Block</text>
+  <text x="216" y="736" class="mono" fill="#D9735C" font-size="10">sin respuesta · queda en el historial</text>
+
+  <rect x="536" y="692" width="312" height="64" rx="6" fill="#221A0C" stroke="#E8A33D" stroke-width="1.2"/>
+  <text x="556" y="717" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Handoff</text>
+  <text x="556" y="736" class="mono" fill="#E8A33D" font-size="10">equipo (Chatwoot) · nota privada</text>
+
+  <rect x="1216" y="692" width="312" height="64" rx="6" fill="#1B2118" stroke="#4CC38A" stroke-width="1.2"/>
+  <text x="1236" y="717" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Permite</text>
+  <text x="1236" y="736" class="mono" fill="#4CC38A" font-size="10">se guarda y se envía la respuesta</text>
+
+  <!-- audit strip -->
+  <rect x="196" y="812" width="1332" height="62" rx="8" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="216" y="837" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Log de auditoría</text>
+  <text x="216" y="858" class="mono" fill="#A3A29C" font-size="10.5">un evento guardrail por decisión · {guardrail, action, reason, severity} · AuditEventType.GUARDRAIL</text>
+  <text x="1508" y="846" class="mono" fill="#A3A29C" font-size="10" letter-spacing="0.10em" text-anchor="end">NUNCA SE APAGA</text>
+
+  <!-- legend -->
+  <line x1="48" y1="936" x2="1552" y2="936" stroke="url(#guardrails-rule)" stroke-width="1"/>
+  <g class="mono" font-size="11" letter-spacing="0.10em" fill="#A3A29C">
+    <line x1="48" y1="966" x2="88" y2="966" stroke="#4CC38A" stroke-width="1.4"/>
+    <text x="100" y="970">PERMITE Y SIGUE</text>
+    <line x1="252" y1="966" x2="292" y2="966" stroke="#E8A33D" stroke-width="1.6"/>
+    <text x="304" y="970">DERIVA A UNA PERSONA</text>
+    <line x1="500" y1="966" x2="540" y2="966" stroke="#B4462F" stroke-width="1.6"/>
+    <text x="552" y="970">DESCARTA EL MENSAJE</text>
+    <line x1="740" y1="966" x2="780" y2="966" stroke="#A3A29C" stroke-width="1"/>
+    <text x="792" y="970">AUDITA LA DECISIÓN</text>
+    <text x="1552" y="970" text-anchor="end" letter-spacing="0.06em">.orqestra · Agent Kit</text>
+  </g>
+</svg>
+</body>
+</html>

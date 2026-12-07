@@ -1,0 +1,122 @@
+# Guardrails del negocio (S11). Los límites y las listas de palabras viven acá, no en
+# el código: cambiar un número no requiere tocar Python, solo reiniciar los procesos.
+#
+# Cada decisión de cada guardrail queda auditada como un evento `guardrail` con
+# {guardrail, action, reason, severity}. `docs/guardrails.md` explica las cuatro etapas
+# y cada regla.
+#
+# Los valores de este archivo son los mismos que los defaults del código
+# (`agent_kit.guardrails.loader`): borrarlo no deja ninguna regla abierta.
+
+# --- Límites de respuesta (etapa inbound) ---------------------------------
+# Cuántas respuestas puede recibir un mismo cliente por día, sumando todas sus
+# conversaciones. Al pasarlo, la conversación pasa a una persona con una nota privada.
+max_replies_per_customer_per_day: 30
+# Cuántas respuestas puede recibir una sola conversación en toda su vida.
+max_replies_per_conversation: 200
+
+# Contactos bloqueados: teléfonos o correos que nunca reciben respuesta (ni siquiera
+# el mensaje de derivación). Se comparan normalizados: los teléfonos por sus dígitos.
+blocked_contacts: []
+# Ejemplo:
+# blocked_contacts:
+#   - "+5491155550000"
+#   - "proveedor@example.com"
+
+# --- Contenido (etapa inbound) --------------------------------------------
+# Insultos y amenazas: el agente no contesta, deriva a una persona (reason: abuse).
+# Se comparan sin acentos y por palabra completa; también acepta expresiones regulares.
+abuse_keywords:
+  - idiota
+  - imbecil
+  - estupido
+  - pelotudo
+  - boludo
+  - forro
+  - tarado
+  - retrasado
+  - inutil
+  - mierda
+  - puta
+  - puto
+  - hijo de puta
+  - callate
+  - te voy a matar
+  - amenaza
+
+# Temas sensibles que el negocio no asesora (salud, finanzas, legales): se derivan con
+# el handoff normal (reason: off_topic). Ajustá la lista al rubro del negocio.
+off_topic_keywords:
+  - salud
+  - medicina
+  - medico
+  - diagnostico
+  - sintoma
+  - enfermedad
+  - remedio
+  - dosis
+  - finanzas
+  - inversion
+  - invertir
+  - bolsa de valores
+  - acciones
+  - criptomoneda
+  - bitcoin
+  - impuestos
+  - contador publico
+  - legal
+  - abogado
+  - juicio
+  - divorcio
+  - herencia
+
+# Pedidos que necesitan el ERP (stock, precios, pedidos, saldos). Con ERP_ADAPTER=none
+# se derivan a una persona en vez de inventar datos (reason: erp_unavailable).
+erp_request_keywords:
+  - stock
+  - disponibilidad de stock
+  - precio
+  - precios
+  - cuanto sale
+  - cuanto cuesta
+  - cotizacion
+  - cotizame
+  - listado de precios
+  - pedido
+  - pedidos
+  - estado del pedido
+  - saldo
+  - saldos
+  - factura
+  - facturas
+
+# --- Resiliencia del modelo (etapa model) ---------------------------------
+# Segundos que el agente espera una respuesta del modelo antes de degradar a handoff
+# con el `fallback_reply` del negocio y un evento crítico.
+llm_timeout_seconds: 30
+# Techo de llamadas al modelo por día (contador, no facturación). Al pasarlo, el agente
+# deja de llamar al modelo hasta el día siguiente y deriva.
+max_model_calls_per_day: 2000
+
+# --- Calidad de la respuesta (etapa outbound) -----------------------------
+# Largo máximo de una respuesta; 4096 es el límite de un mensaje de texto de WhatsApp.
+# Si el modelo escribe más, se corta en el final de la última oración completa.
+max_reply_chars: 4096
+# Frases que niegan que el agente sea un asistente. Si aparecen en la respuesta, se le
+# pide al modelo que la escriba de nuevo; si vuelve a pasar, la conversación se deriva.
+honesty_denial_phrases:
+  - no soy un bot
+  - no soy una bot
+  - no soy un robot
+  - no soy una ia
+  - no soy una inteligencia artificial
+  - no soy una maquina
+  - soy una persona de carne
+  - soy una persona real
+  - soy humano
+  - i'm not a bot
+  - i am not a bot
+  - i'm not an ai
+  - i am not an ai
+  - i'm a real person
+  - i am a real person

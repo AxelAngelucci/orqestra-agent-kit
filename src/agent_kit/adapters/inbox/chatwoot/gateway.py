@@ -9,7 +9,7 @@ once a human opens the conversation) and sends replies back through the REST API
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from agent_kit.adapters.inbox.chatwoot.client import ChatwootClient
@@ -28,6 +28,8 @@ from agent_kit.adapters.inbox.chatwoot.webhook import (
 )
 from agent_kit.domain.channel import Channel, InboxStatus
 from agent_kit.domain.messages import Attachment, AttachmentKind, ConversationRef, InboundMessage
+from agent_kit.guardrails.inbound.authenticity import WebhookAuthenticity
+from agent_kit.ports.audit import AuditLog
 from agent_kit.ports.store import ConversationStore
 
 #: Chatwoot conversation statuses in which the bot must not answer.
@@ -55,6 +57,7 @@ class ChatwootWhatsAppGateway:
         secret: webhook secret; every delivery is verified against it.
         ref_resolver: optional custom mapping (defaults to a phone-keyed resolver).
         clock: wall clock in epoch seconds, used for the delivery freshness window.
+        audit: audit sink that records a rejected delivery (``guardrail`` event).
     """
 
     client: ChatwootClient
@@ -63,6 +66,7 @@ class ChatwootWhatsAppGateway:
     secret: str
     ref_resolver: ChatwootRefResolver | None = None
     clock: Callable[[], float] = time.time
+    audit: AuditLog | None = None
 
     @property
     def channel(self) -> Channel:
@@ -78,10 +82,13 @@ class ChatwootWhatsAppGateway:
         ``conversation_status_changed`` deliveries return ``None`` after mirroring the
         status into the store.
 
+        The signature rule is the inbound ``webhook_authenticity`` guardrail: this
+        gateway only hands it its verifier and keeps its own reaction to a block.
+
         Raises:
             InvalidSignatureError: when the delivery is unsigned, stale or tampered with.
         """
-        if not verify_signature(payload, headers, self.secret, now=self.clock):
+        if not await self._authenticity.check(payload, headers):
             raise InvalidSignatureError("chatwoot webhook signature is missing or invalid")
 
         try:
@@ -101,6 +108,20 @@ class ChatwootWhatsAppGateway:
         await self.client.create_message(self._resolver().chatwoot_id(ref), text)
 
     # --- internals --------------------------------------------------------
+
+    @property
+    def _authenticity(self) -> WebhookAuthenticity:
+        """The inbound guardrail wrapping this channel's verifier."""
+        return WebhookAuthenticity(
+            self._verifies,
+            channel=self.channel,
+            channel_account_id=self.channel_account_id,
+            audit=self.audit,
+        )
+
+    def _verifies(self, payload: bytes, headers: Mapping[str, str]) -> bool:
+        """The Chatwoot scheme: ``HMAC-SHA256(timestamp.body)``, fresh and complete."""
+        return verify_signature(payload, headers, self.secret, now=self.clock)
 
     def _resolver(self) -> ChatwootRefResolver:
         if self.ref_resolver is not None:

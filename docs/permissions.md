@@ -135,8 +135,9 @@ not for a deployment where a human may take minutes to answer.
 
 ## Availability schedule
 
-Before a batch reaches the graph, `AgentService.handle_batch` asks
-`agent/schedule.py::decide` whether the agent may answer right now. The authority is the
+Before a batch reaches the graph, the inbound stage of the guardrails pipeline
+(`guardrails/inbound/availability.py`, backed by `agent/schedule.py::decide`) checks
+whether the agent may answer right now. The authority is the
 business file, not a code constant:
 
 | `config/NEGOCIO.md` key | Values | Meaning |

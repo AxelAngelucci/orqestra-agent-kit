@@ -36,6 +36,8 @@ import httpx
 from pydantic import SecretStr
 
 from agent_kit.domain import Channel, ConversationRef, InboundMessage
+from agent_kit.guardrails.inbound.authenticity import WebhookAuthenticity
+from agent_kit.ports.audit import AuditLog
 
 DEFAULT_BASE_URL = "https://api.twilio.com"
 
@@ -91,6 +93,7 @@ class TwilioSMSGateway:
         webhook_url: str,
         http: httpx.AsyncClient,
         base_url: str = DEFAULT_BASE_URL,
+        audit: AuditLog | None = None,
     ) -> None:
         self._account_sid = _as_text(account_sid)
         self._auth_token = _as_text(auth_token)
@@ -98,18 +101,21 @@ class TwilioSMSGateway:
         self._webhook_url = webhook_url
         self._http = http
         self._base_url = base_url.rstrip("/")
+        self._audit = audit
 
     # --- inbound ----------------------------------------------------------
     async def parse_inbound(self, payload: bytes, headers: dict[str, str]) -> InboundMessage | None:
         """Validate the Twilio signature and parse one inbound SMS.
 
         Returns ``None`` when the signature is missing or wrong, when no auth token
-        is configured (closed by default), and for status callbacks.
+        is configured (closed by default), and for status callbacks. The signature rule
+        is the inbound ``webhook_authenticity`` guardrail; this gateway keeps its own
+        reaction to a block (drop the payload).
         """
         params = _form_params(payload)
         if params is None:
             return None
-        if not self._auth_token or not self._signature_matches(params, headers):
+        if not await self._authenticity.check(payload, headers):
             return None
         if params.get("MessageStatus"):
             return None
@@ -129,6 +135,25 @@ class TwilioSMSGateway:
             text=text,
             received_at=datetime.now(UTC),
         )
+
+    @property
+    def _authenticity(self) -> WebhookAuthenticity:
+        """The inbound guardrail wrapping Twilio's URL-plus-params verifier."""
+        return WebhookAuthenticity(
+            self._verifies,
+            channel=self.channel,
+            channel_account_id=self._phone_number,
+            audit=self._audit,
+        )
+
+    def _verifies(self, payload: bytes, headers: Mapping[str, str]) -> bool:
+        """Closed by default: no auth token means no delivery is trusted."""
+        if not self._auth_token:
+            return False
+        params = _form_params(payload)
+        if params is None:
+            return False
+        return self._signature_matches(params, headers)
 
     def _signature_matches(self, params: Mapping[str, str], headers: Mapping[str, str]) -> bool:
         provided = _header(headers, "X-Twilio-Signature")

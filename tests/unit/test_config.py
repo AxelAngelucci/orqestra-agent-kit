@@ -60,6 +60,7 @@ class TestDefaults:
         settings = Settings(_env_file=None)
 
         assert settings.business_config_dir == "config"
+        assert settings.guardrails_config_path == "config/guardrails.yaml"
         assert settings.langsmith_tracing is False
         assert settings.langsmith_api_key is None
 
@@ -91,6 +92,11 @@ class TestEnvironmentLoading:
         assert settings.hubspot_api_token is not None
         assert settings.hubspot_api_token.get_secret_value() == "hubspot-token"
         assert settings.queue_batch_size == 5
+
+    def test_the_guardrails_path_can_be_overridden(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("GUARDRAILS_CONFIG_PATH", "/srv/guardrails.yaml")
+
+        assert Settings(_env_file=None).guardrails_config_path == "/srv/guardrails.yaml"
 
     def test_follow_up_schedule_is_parsed_from_json(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FOLLOW_UP_SCHEDULE_HOURS", "[1, 2, 3]")

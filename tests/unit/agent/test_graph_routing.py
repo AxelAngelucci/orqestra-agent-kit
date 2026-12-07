@@ -17,6 +17,11 @@ from agent_kit.agent.graph import (
 )
 from agent_kit.config import Settings, StoreAdapter
 from agent_kit.domain import Decision
+from agent_kit.guardrails.model.loop_cap import MAX_ITERATIONS as GUARDRAIL_LOOP_CAP
+
+
+def test_the_loop_cap_comes_from_the_guardrails_package() -> None:
+    assert MAX_ITERATIONS == GUARDRAIL_LOOP_CAP == 4
 
 
 def test_six_nodes_are_declared() -> None:

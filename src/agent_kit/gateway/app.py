@@ -32,7 +32,6 @@ hidden (``404``) when no token is configured.
 
 from __future__ import annotations
 
-import hmac
 import inspect
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -45,6 +44,8 @@ from pydantic import BaseModel
 
 from agent_kit.config import Settings
 from agent_kit.domain import Approval, AuditEvent, Channel
+from agent_kit.guardrails.base import PERMIT
+from agent_kit.guardrails.ops.admin_auth import ADMIN_DISABLED, AdminAuthorization
 from agent_kit.ports import ChannelGateway, Ports
 
 logger = logging.getLogger(__name__)
@@ -66,22 +67,25 @@ class DecisionRequest(BaseModel):
 
 
 async def require_admin(request: Request) -> None:
-    """Enforce the admin bearer token, hiding the routes when it is not configured."""
+    """Enforce the admin bearer token, hiding the routes when it is not configured.
+
+    The rule lives in the ops guardrail
+    (:class:`agent_kit.guardrails.ops.admin_auth.AdminAuthorization`); this dependency
+    maps its decision onto HTTP: ``404`` when no token is configured, ``401`` otherwise.
+    """
     settings: Settings = request.app.state.settings
-    if settings.admin_api_token is None:
+    decision = AdminAuthorization(settings.admin_api_token).check(
+        request.headers.get("authorization")
+    )
+    if decision.action == PERMIT:
+        return
+    if decision.reason == ADMIN_DISABLED:
         raise HTTPException(status_code=404, detail="admin API is disabled")
-    expected = settings.admin_api_token.get_secret_value().encode("utf-8")
-    scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    # Compare bytes: ``compare_digest`` raises on non-ASCII ``str`` operands, and a
-    # non-ASCII header must be a rejection, not a server error.
-    if scheme.lower() != "bearer" or not hmac.compare_digest(
-        token.strip().encode("utf-8"), expected
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="invalid admin token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    raise HTTPException(
+        status_code=401,
+        detail="invalid admin token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def build_app(

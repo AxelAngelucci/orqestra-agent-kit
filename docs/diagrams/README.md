@@ -16,6 +16,7 @@ el PNG queda con las mismas medidas que el `viewBox` y todo el texto cae en su l
 | `ciclo-chatwoot.html` | `docs/img/ciclo-chatwoot.png` | 1600 × 880 |
 | `recorrido-mensaje.html` | `docs/img/recorrido-mensaje.png` | 1600 × 1120 |
 | `despliegue.html` | `docs/img/despliegue.png` | 1600 × 1000 |
+| `guardrails.html` | `docs/img/guardrails.png` | 1600 × 1000 |
 
 Comando de referencia (Playwright, Chrome instalado, sin descargar navegadores):
 
@@ -29,6 +30,7 @@ jobs = [
     ("ciclo-chatwoot.html", "ciclo-chatwoot.png", 1600, 880),
     ("recorrido-mensaje.html", "recorrido-mensaje.png", 1600, 1120),
     ("despliegue.html", "despliegue.png", 1600, 1000),
+    ("guardrails.html", "guardrails.png", 1600, 1000),
 ]
 base = Path("docs/diagrams")
 out = Path("docs/img")

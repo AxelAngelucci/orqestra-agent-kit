@@ -284,6 +284,8 @@ def build_ports(settings: Settings, *, http: httpx.AsyncClient | None = None) ->
             channel_account_id=_chatwoot_account(settings),
             # An unset secret leaves the channel closed: every delivery is unsigned.
             secret=_secret(settings.chatwoot_webhook_secret),
+            # A delivery that fails the authenticity guardrail is audited here.
+            audit=audit,
         )
         # The adapter exposes ``channel`` as a read-only property, which mypy cannot
         # match against the settable protocol attribute; the port is still satisfied.
@@ -296,6 +298,7 @@ def build_ports(settings: Settings, *, http: httpx.AsyncClient | None = None) ->
             app_secret=_secret(settings.meta_app_secret),
             api_version=settings.meta_api_version,
             http=http_client(),
+            audit=audit,
         )
     if settings.email_enabled:
         channels[Channel.EMAIL] = EmailIMAPGateway(
@@ -318,6 +321,7 @@ def build_ports(settings: Settings, *, http: httpx.AsyncClient | None = None) ->
             phone_number=_required(settings.twilio_phone_number, "TWILIO_PHONE_NUMBER"),
             webhook_url=_required(settings.twilio_webhook_url, "TWILIO_WEBHOOK_URL"),
             http=http_client(),
+            audit=audit,
         )
 
     ports = Ports(

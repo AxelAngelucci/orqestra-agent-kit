@@ -27,6 +27,7 @@ from langgraph.types import Command
 
 from agent_kit.agent.state import Estado
 from agent_kit.config import Settings, StoreAdapter
+from agent_kit.guardrails.model.loop_cap import MAX_ITERATIONS
 
 NODE_NAMES: tuple[str, ...] = (
     "contexto",
@@ -38,7 +39,7 @@ NODE_NAMES: tuple[str, ...] = (
 )
 
 #: How many times the loop may go back to ``decidir`` after a failed verification.
-MAX_ITERATIONS = 4
+#: The constant lives in the guardrails package (the model stage enforces it too).
 
 NodeResult = Mapping[str, Any] | Command[Any]
 

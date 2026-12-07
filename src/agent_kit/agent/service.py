@@ -8,12 +8,13 @@ the reply and to audit the run.
 
 from __future__ import annotations
 
+import logging
 import random
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool
@@ -32,7 +33,7 @@ from agent_kit.agent.graph import NodeResult, build_graph, checkpointer_for
 from agent_kit.agent.hooks import Hooks
 from agent_kit.agent.permissions import PermissionPolicy
 from agent_kit.agent.prompts import PromptLibrary, prompts_dir
-from agent_kit.agent.schedule import ScheduleDecision, decide, next_agent_window, utc_now
+from agent_kit.agent.schedule import ScheduleDecision, next_agent_window, utc_now
 from agent_kit.agent.skills import Content, SkillLibrary, load_content
 from agent_kit.agent.state import Estado
 from agent_kit.agent.tools import ToolContext, ToolRegistry, build_tool_registry
@@ -57,6 +58,19 @@ from agent_kit.domain import (
     ToolStatus,
 )
 from agent_kit.domain.business import BusinessHours
+from agent_kit.guardrails.base import BLOCK, MODIFY
+from agent_kit.guardrails.content.abuse import ABUSE_DETECTED
+from agent_kit.guardrails.content.off_topic import OFF_TOPIC_DETECTED
+from agent_kit.guardrails.context import GuardrailContext
+from agent_kit.guardrails.factory import build_guardrail_pipeline
+from agent_kit.guardrails.inbound.availability import AVAILABILITY, Availability
+from agent_kit.guardrails.inbound.human_in_control import HUMAN_IN_CONTROL
+from agent_kit.guardrails.inbound.rate_limit import RATE_LIMIT_REACHED
+from agent_kit.guardrails.loader import GuardrailsConfig, load_guardrails_config
+from agent_kit.guardrails.model.resilience import DeciderGuard
+from agent_kit.guardrails.outbound.honesty import HONESTY_DENIAL
+from agent_kit.guardrails.registry import GuardrailOutcome
+from agent_kit.guardrails.tool.erp_availability import ERP_UNAVAILABLE
 from agent_kit.observability.events import (
     approval_event,
     decision_event,
@@ -77,6 +91,8 @@ from agent_kit.subagents.follow_up import FollowUpBuilder
 from agent_kit.subagents.qualifier import LeadQualifier, Qualifier
 from agent_kit.subagents.scheduler import AppointmentScheduler
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class HandleResult:
@@ -86,6 +102,20 @@ class HandleResult:
     handoff: HandoffSummary | None = None
     events: list[AuditEvent] = field(default_factory=list)
     status: InboxStatus = InboxStatus.PENDING
+
+
+#: How the availability guardrail asks the service to hold a batch.
+ScheduleMode = Literal["handoff", "silent"]
+
+#: What the team reads in the private note of a guardrail handoff, per reason.
+_GUARDRAIL_NOTES: dict[str, str] = {
+    RATE_LIMIT_REACHED: "el cliente alcanzó el límite de respuestas del agente",
+    ABUSE_DETECTED: "el cliente usó lenguaje abusivo o amenazas",
+    OFF_TOPIC_DETECTED: "el cliente preguntó por un tema que el negocio no asesora",
+    ERP_UNAVAILABLE: "el cliente pidió stock, precios, pedidos o saldos y no hay ERP conectado",
+    HONESTY_DENIAL: "el agente no pudo responder sin negar que es un asistente digital",
+    HUMAN_IN_CONTROL: "una persona del equipo tiene la conversación abierta",
+}
 
 
 class AgentService:
@@ -106,6 +136,7 @@ class AgentService:
         follow_up: FollowUpBuilder,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         clock: Callable[[], datetime] | None = None,
+        guardrails: GuardrailsConfig | None = None,
     ) -> None:
         self.settings = settings
         self.ports = ports
@@ -114,10 +145,6 @@ class AgentService:
         self.prompts = content.prompts
         self.tools = tools
         self.policy = policy
-        self.decider = decider
-        self.composer: ReplyComposer | None = (
-            decider if isinstance(decider, ReplyComposer) else None
-        )
         self.qualifier = qualifier
         self.appointment_scheduler = appointment_scheduler
         self.erp_consultant = erp_consultant
@@ -126,6 +153,25 @@ class AgentService:
         self._clock: Callable[[], datetime] = clock or utc_now
         self.recorder = AuditRecorder(ports.audit)
         self.hooks = Hooks(tools=tools, policy=policy)
+        # --- guardrails (S11): one pipeline, four stages -------------------
+        self.guardrail_config = guardrails or GuardrailsConfig()
+        #: The availability rule, kept here so ``handle_job`` asks the same instance.
+        self.availability = Availability()
+        self.guardrails = build_guardrail_pipeline(
+            audit=ports.audit,
+            store=ports.store,
+            config=self.guardrail_config,
+            tools=tools,
+            policy=policy,
+            availability=self.availability,
+        )
+        self.model_guard = DeciderGuard(
+            decider, pipeline=self.guardrails, config=self.guardrail_config, clock=self._clock
+        )
+        self.decider: Decider = self.model_guard
+        self.composer: ReplyComposer | None = (
+            self.model_guard if isinstance(decider, ReplyComposer) else None
+        )
         self.graph = build_graph(self, checkpointer=checkpointer or checkpointer_for(settings))
 
     # --- public API -------------------------------------------------------
@@ -153,28 +199,40 @@ class AgentService:
     ) -> HandleResult:
         """Process one debounced batch of inbound messages for ``conversation``.
 
-        The availability schedule runs first: while the team is on duty the graph is
-        skipped, and the batch either goes to the team (``handoff``) or is only
-        recorded (``silent``).
+        The batch is stored first, then the ``inbound`` guardrails decide: they may
+        permit it (the six-node graph runs), ``block`` it (a blocked contact or a human
+        who owns the conversation: nothing is sent) or ``handoff`` it (availability,
+        rate limit, abuse, off topic, missing ERP: the team gets the conversation).
         """
         recorder = self.recorder.child()
         token = use_recorder(recorder)
         try:
             now = self._clock()
-            decision = decide(self.business, now)
+            self.model_guard.start_turn()
             await self.ports.store.upsert(conversation)
             for message in messages:
                 await recorder.record(message_event(conversation, message, direction="in"))
             if messages:
                 await self.ports.store.append_history(conversation, list(messages))
 
-            if decision.action != "answer":
-                return await self._hold_for_the_team(
-                    conversation, messages, decision, now, recorder
-                )
-
             stored = await self.ports.store.get(conversation)
             history: list[Message] = list(stored.history) if stored is not None else list(messages)
+            status = stored.status if stored is not None else InboxStatus.PENDING
+            inbound = await self.guardrails.run(
+                "inbound",
+                self._guardrail_context(
+                    conversation,
+                    now=now,
+                    messages=messages,
+                    history=history,
+                    status=status,
+                ),
+            )
+            if inbound.stopped:
+                return await self._apply_inbound_stop(
+                    conversation, messages, inbound, now, recorder, status
+                )
+
             final = await self.graph.ainvoke(
                 _initial_state(conversation, history),
                 config={"configurable": {"thread_id": conversation.key}},
@@ -195,7 +253,10 @@ class AgentService:
             conversation = job.conversation
             stored = await self.ports.store.upsert(conversation)
             now = self._clock()
-            decision = decide(self.business, now)
+            self.model_guard.start_turn()
+            decision = self.availability.schedule(
+                self._guardrail_context(conversation, now=now, status=stored.status)
+            )
             if decision.action != "answer":
                 return await self._defer_job(job, stored.status, decision, now, recorder)
             if job.kind is JobKind.FOLLOW_UP:
@@ -255,6 +316,7 @@ class AgentService:
             if approval.status is ApprovalStatus.PENDING:
                 raise ValueError(f"approval {approval_id} is still pending")
             conversation = approval.conversation
+            self.model_guard.start_turn()
             await recorder.record(approval_event(conversation, approval))
 
             stored = await self.ports.store.upsert(conversation)
@@ -330,16 +392,34 @@ class AgentService:
         async with recorder.measure(conversation=conversation, node="decidir"):
             decision = await self.decider.decide(state, self._context(state))
             await recorder.record(decision_event(conversation, decision))
-        return {"decision": decision, "iteration": state.get("iteration", 0) + 1}
+        return {
+            "decision": decision,
+            "reply": decision.reply,
+            "iteration": state.get("iteration", 0) + 1,
+        }
 
     async def node_herramienta(self, state: Estado) -> NodeResult:
-        """Run the decided tool through the hooks, or hand off."""
+        """Run the decided tool through the hooks, or hand off.
+
+        The ``tool`` guardrails see the call first (that is where the permission verdict
+        is audited); ``hooks.execute`` runs the same rule through ``run_pre`` and adds
+        the effects — the approval request or the blocked record — so a refusal still
+        reaches ``persona`` exactly as it did before the guardrails package existed.
+        """
         conversation = state["conversation"]
         decision = state.get("decision")
         tool = (decision.tool if decision is not None else None) or ""
         args: dict[str, Any] = dict(decision.tool_args or {}) if decision is not None else {}
         recorder = current_recorder()
         async with recorder.measure(conversation=conversation, node="herramienta"):
+            await self.guardrails.run(
+                "tool",
+                replace(
+                    self._guardrail_context(conversation, now=self._clock()),
+                    tool=tool,
+                    tool_args=args,
+                ),
+            )
             record = await self.hooks.execute(
                 tool,
                 args,
@@ -416,14 +496,19 @@ class AgentService:
         return {"reply": reply}
 
     async def node_persona(self, state: Estado) -> dict[str, Any]:
-        """Hand the conversation to a human and audit it."""
+        """Hand the conversation to a human and audit it.
+
+        The customer reads the text the decision already wrote when there is one (the
+        model guard degrades to a handoff with the business ``fallback_reply``), and the
+        business handoff phrase otherwise.
+        """
         conversation = state["conversation"]
         recorder = current_recorder()
         async with recorder.measure(conversation=conversation, node="persona"):
             summary = state.get("handoff") or self._handoff_summary(state, reason="requested")
             reason = summary.labels[1] if len(summary.labels) > 1 else "requested"
             await self._hand_off(state, summary, summary.labels, reason)
-            reply = self.handoff_phrase() or state.get("reply")
+            reply = state.get("reply") or self.handoff_phrase()
         return {"handoff": summary, "reply": reply or None}
 
     async def _hand_off(
@@ -456,11 +541,12 @@ class AgentService:
         self,
         conversation: ConversationRef,
         messages: Sequence[InboundMessage],
-        decision: ScheduleDecision,
+        mode: ScheduleMode,
+        reason: str,
         now: datetime,
         recorder: AuditRecorder,
     ) -> HandleResult:
-        """Apply a non-answer schedule decision to one inbound batch.
+        """Apply a non-answer availability decision to one inbound batch.
 
         ``handoff`` sends the business ``away_message`` (when set) and runs the shared
         handoff effects with the ``horario-equipo`` label; ``silent`` records the batch
@@ -472,13 +558,13 @@ class AgentService:
             skip_event(
                 conversation,
                 what="team_hours",
-                reason=decision.reason,
-                mode=decision.action,
+                reason=reason,
+                mode=mode,
                 count=len(messages),
             )
         )
 
-        if decision.action == "silent":
+        if mode == "silent":
             await recorder.record(
                 AuditEvent(
                     id=uuid4().hex,
@@ -488,7 +574,7 @@ class AgentService:
                         "skipped": "team_hours",
                         "mode": "silent",
                         "count": len(messages),
-                        "reason": decision.reason,
+                        "reason": reason,
                         "hours": hours.describe(),
                     },
                 )
@@ -499,6 +585,7 @@ class AgentService:
         reply: OutboundMessage | None = None
         away = self.business.away_message.strip()
         if away:
+            away, _ = await self._guarded_reply(conversation, away)
             reply = OutboundMessage(conversation=conversation, text=away)
             await self.ports.store.append_history(conversation, [reply])
             await recorder.record(message_event(conversation, reply, direction="out"))
@@ -511,6 +598,126 @@ class AgentService:
             handoff=summary,
             events=list(recorder.events),
             status=InboxStatus.OPEN,
+        )
+
+    async def _apply_inbound_stop(
+        self,
+        conversation: ConversationRef,
+        messages: Sequence[InboundMessage],
+        outcome: GuardrailOutcome,
+        now: datetime,
+        recorder: AuditRecorder,
+        status: InboxStatus,
+    ) -> HandleResult:
+        """Apply an inbound guardrail stop: block the turn or give it to a person."""
+        if outcome.guardrail == AVAILABILITY:
+            mode: ScheduleMode = "silent" if outcome.action == BLOCK else "handoff"
+            return await self._hold_for_the_team(
+                conversation, messages, mode, outcome.reason, now, recorder
+            )
+        if outcome.action == BLOCK:
+            # Nothing goes out: the customer is blocked or a human already owns the
+            # conversation, so the batch stays in the transcript with its status.
+            await self.ports.store.set_status(conversation, status)
+            return HandleResult(events=list(recorder.events), status=status)
+        return await self._guardrail_handoff(conversation, messages, outcome, recorder)
+
+    async def _guardrail_handoff(
+        self,
+        conversation: ConversationRef,
+        messages: Sequence[InboundMessage],
+        outcome: GuardrailOutcome,
+        recorder: AuditRecorder,
+    ) -> HandleResult:
+        """Hand a batch over with the standard handoff, noting why the rule fired."""
+        note = _guardrail_note(outcome.reason)
+        summary = HandoffSummary(
+            who=conversation.customer_id,
+            wants=messages[-1].text if messages else "",
+            stage_and_score="sin calificar",
+            offered=[],
+            requested=[note],
+            suggested_next_step=str(self.business.extra.get("handoff_next_step") or ""),
+            labels=["handoff", outcome.reason],
+        )
+        reply: OutboundMessage | None = None
+        phrase = self.handoff_phrase().strip()
+        if phrase:
+            text, _ = await self._guarded_reply(conversation, phrase)
+            reply = OutboundMessage(conversation=conversation, text=text)
+            await self.ports.store.append_history(conversation, [reply])
+            await recorder.record(message_event(conversation, reply, direction="out"))
+        await self._hand_off(
+            _initial_state(conversation, []), summary, summary.labels, outcome.reason
+        )
+        return HandleResult(
+            reply=reply,
+            handoff=summary,
+            events=list(recorder.events),
+            status=InboxStatus.OPEN,
+        )
+
+    async def _guarded_reply(
+        self,
+        conversation: ConversationRef,
+        text: str,
+        *,
+        state: Estado | None = None,
+    ) -> tuple[str, GuardrailOutcome | None]:
+        """Run the ``outbound`` stage over ``text`` before it is stored or sent.
+
+        Returns the text to use and, when a guardrail forced it, the outcome that says
+        the conversation must go to a person instead. The honesty rule gets one more
+        draft from the reply composer before it gives up.
+        """
+        now = self._clock()
+        context = self._guardrail_context(
+            conversation,
+            now=now,
+            state=state,
+            reply=text,
+            can_recompose=state is not None and self.composer is not None,
+        )
+        outcome = await self.guardrails.run("outbound", context)
+        if (
+            outcome.action == MODIFY
+            and outcome.reason == HONESTY_DENIAL
+            and state is not None
+            and self.composer is not None
+        ):
+            draft = await self.composer.compose(state, self._context(state))
+            retry = replace(context, reply=draft, compose_retries=1)
+            outcome = await self.guardrails.run("outbound", retry)
+            text = draft
+        if outcome.modified is not None:
+            text = outcome.modified
+        if outcome.stopped:
+            return text, outcome
+        return text, None
+
+    def _guardrail_context(
+        self,
+        conversation: ConversationRef,
+        *,
+        now: datetime,
+        messages: Sequence[InboundMessage] = (),
+        history: Sequence[Message] = (),
+        status: InboxStatus = InboxStatus.PENDING,
+        reply: str | None = None,
+        state: Estado | None = None,
+        can_recompose: bool = False,
+    ) -> GuardrailContext:
+        """The snapshot of one turn the guardrails judge."""
+        return GuardrailContext(
+            conversation=conversation,
+            now=now,
+            messages=messages,
+            history=history,
+            business=(state.get("business") if state is not None else None) or self.business,
+            settings=self.settings,
+            status=status,
+            reply=reply,
+            can_recompose=can_recompose,
         )
 
     async def _defer_job(
@@ -663,6 +870,16 @@ class AgentService:
         handoff: HandoffSummary | None = final.get("handoff")
         reply: OutboundMessage | None = None
         if reply_text:
+            reply_text, forced = await self._guarded_reply(conversation, reply_text, state=final)
+            if forced is not None:
+                summary = self._handoff_summary(
+                    final, reason=forced.reason, detail=_guardrail_note(forced.reason)
+                )
+                if handoff is None:
+                    handoff = summary
+                    await self._hand_off(final, summary, summary.labels, forced.reason)
+                reply_text = self.handoff_phrase() or fallback_reply(self.business) or reply_text
+        if reply_text:
             reply = OutboundMessage(conversation=conversation, text=reply_text)
             await self.ports.store.append_history(conversation, [reply])
             await recorder.record(message_event(conversation, reply, direction="out"))
@@ -675,11 +892,26 @@ class AgentService:
     async def _deliver(
         self, conversation: ConversationRef, text: str, recorder: AuditRecorder
     ) -> HandleResult:
+        text, forced = await self._guarded_reply(conversation, text)
+        status = InboxStatus.PENDING
+        if forced is not None:
+            summary = self._handoff_summary(
+                _initial_state(conversation, []),
+                reason=forced.reason,
+                detail=_guardrail_note(forced.reason),
+            )
+            await self._hand_off(
+                _initial_state(conversation, []), summary, summary.labels, forced.reason
+            )
+            status = InboxStatus.OPEN
+            text = self.handoff_phrase() or fallback_reply(self.business) or text
+            if not text:
+                return HandleResult(events=list(recorder.events), status=status)
         reply = OutboundMessage(conversation=conversation, text=text)
         await self.ports.store.append_history(conversation, [reply])
         await recorder.record(message_event(conversation, reply, direction="out"))
-        await self.ports.store.set_status(conversation, InboxStatus.PENDING)
-        return HandleResult(reply=reply, events=list(recorder.events), status=InboxStatus.PENDING)
+        await self.ports.store.set_status(conversation, status)
+        return HandleResult(reply=reply, events=list(recorder.events), status=status)
 
 
 def _initial_state(conversation: ConversationRef, history: Sequence[Message]) -> Estado:
@@ -718,6 +950,11 @@ def _availability_note(hours: BusinessHours, now: datetime) -> str:
     if hours.is_within(now):
         return f"llegó en horario de atención · {window}"
     return f"llegó fuera del horario de atención del agente · {window}"
+
+
+def _guardrail_note(reason: str) -> str:
+    """The private note the team reads when a guardrail hands the conversation over."""
+    return _GUARDRAIL_NOTES.get(reason, f"un guardrail derivó la conversación ({reason})")
 
 
 def _last_inbound(state: Estado) -> str:
@@ -768,13 +1005,16 @@ def build_agent_service(
     mcp_tools: Mapping[str, Sequence[BaseTool]] | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
     clock: Callable[[], datetime] | None = None,
+    guardrails: GuardrailsConfig | None = None,
 ) -> AgentService:
     """Wire the service from settings and ports.
 
-    Business content and the permission policy are read from ``config/`` unless they
-    are passed in (tests, alternative deployments). The prompt templates are loaded
-    here, once, so a missing folder or a broken template stops the startup instead of
-    failing in the middle of a conversation.
+    Business content, the permission policy and the guardrail limits are read from
+    ``config/`` unless they are passed in (tests, alternative deployments). The prompt
+    templates are loaded here, once, so a missing folder or a broken template stops the
+    startup instead of failing in the middle of a conversation. A missing
+    ``config/guardrails.yaml`` falls back to the shipped defaults; a broken one stops the
+    startup, so a typo cannot silently open a rule.
     """
     if business is None or skills is None:
         loaded = load_content(settings)
@@ -790,6 +1030,7 @@ def build_agent_service(
     for server, server_tools in (mcp_tools or {}).items():
         tools.register_langchain_tools(server, server_tools)
 
+    guardrails = guardrails or _load_guardrails(settings)
     resolved_decider: Decider = decider or LLMDecider(settings, prompts=prompts)
     if qualifier is None:
         if settings.llm_configured and isinstance(resolved_decider, LLMDecider):
@@ -815,7 +1056,24 @@ def build_agent_service(
         ),
         checkpointer=checkpointer,
         clock=clock,
+        guardrails=guardrails,
     )
+
+
+def _load_guardrails(settings: Settings) -> GuardrailsConfig:
+    """Read ``GUARDRAILS_CONFIG_PATH``, falling back to the shipped defaults.
+
+    Raises:
+        ValueError: when the file exists but is not a valid guardrails file, so a typo
+            in a limit stops the deployment instead of leaving a rule open.
+    """
+    path = Path(settings.guardrails_config_path)
+    if not path.exists():
+        logger.warning(
+            "no guardrails file at %s: using the shipped defaults", settings.guardrails_config_path
+        )
+        return GuardrailsConfig()
+    return load_guardrails_config(path)
 
 
 __all__ = ["AgentService", "HandleResult", "build_agent_service"]

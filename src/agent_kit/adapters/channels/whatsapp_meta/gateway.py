@@ -36,6 +36,8 @@ from agent_kit.domain import (
     ConversationRef,
     InboundMessage,
 )
+from agent_kit.guardrails.inbound.authenticity import WebhookAuthenticity
+from agent_kit.ports.audit import AuditLog
 
 DEFAULT_BASE_URL = "https://graph.facebook.com"
 
@@ -84,6 +86,7 @@ class MetaWhatsAppGateway:
         api_version: str = "v21.0",
         http: httpx.AsyncClient,
         base_url: str = DEFAULT_BASE_URL,
+        audit: AuditLog | None = None,
     ) -> None:
         self._verify_token = _as_text(verify_token)
         self._access_token = _as_text(access_token)
@@ -92,6 +95,7 @@ class MetaWhatsAppGateway:
         self._api_version = api_version
         self._http = http
         self._base_url = base_url.rstrip("/")
+        self._audit = audit
 
     # --- inbound ----------------------------------------------------------
     async def parse_inbound(self, payload: bytes, headers: dict[str, str]) -> InboundMessage | None:
@@ -99,9 +103,11 @@ class MetaWhatsAppGateway:
 
         Returns ``None`` when the signature does not match, when no app secret is
         configured (closed by default), or when the payload is not a new customer
-        text/audio/image message.
+        text/audio/image message. The signature rule is the inbound
+        ``webhook_authenticity`` guardrail; this gateway keeps its own reaction to a
+        block (drop the payload).
         """
-        if not self._app_secret or not self._signature_matches(payload, headers):
+        if not await self._authenticity.check(payload, headers):
             return None
         try:
             data = json.loads(payload)
@@ -122,6 +128,20 @@ class MetaWhatsAppGateway:
                 if message is not None:
                     return message
         return None
+
+    @property
+    def _authenticity(self) -> WebhookAuthenticity:
+        """The inbound guardrail wrapping Meta's ``X-Hub-Signature-256`` verifier."""
+        return WebhookAuthenticity(
+            self._verifies,
+            channel=self.channel,
+            channel_account_id=self._phone_number_id,
+            audit=self._audit,
+        )
+
+    def _verifies(self, payload: bytes, headers: Mapping[str, str]) -> bool:
+        """Closed by default: no app secret means no delivery is trusted."""
+        return bool(self._app_secret) and self._signature_matches(payload, headers)
 
     def _signature_matches(self, payload: bytes, headers: Mapping[str, str]) -> bool:
         provided = _header(headers, "X-Hub-Signature-256")

@@ -89,12 +89,22 @@ Explain: `memory` = works now with demo data, nothing to connect. Real integrati
 | Clave para la API de administración (aprobar acciones) | `ADMIN_API_TOKEN` |
 | Entorno y nivel de log | `APP_ENV`, `LOG_LEVEL` |
 
-## Section E — Permissions and approvals (`config/permissions.yaml`)
+## Section E — Permissions, approvals and guardrails (`config/permissions.yaml`, `config/guardrails.yaml`)
 
-Explain: the agent does alone what is in `auto`; what is in `approval_required` waits for a person to approve from the admin API; anything not listed is blocked.
+Explain: the agent does alone what is in `auto`; what is in `approval_required` waits for a person to approve from the admin API; anything not listed is blocked. The guardrails file holds the limits and the keyword lists the agent checks before and after every reply.
 
 | Ask | Write to |
 | --- | --- |
 | ¿Hasta qué monto puede generar un presupuesto o pedido sin pedir aprobación? | `approval_required.erp_create_quote.total`, `approval_required.erp_create_order.total` |
 | ¿Hay algo que nunca deba hacer solo? | `blocked` |
 | ¿Qué herramientas externas (MCP) puede usar sin supervisión? | `auto` entries with the `server__tool` form |
+| ¿Cuántas respuestas por día puede recibir un mismo cliente antes de pasar a una persona? | `max_replies_per_customer_per_day` (default `30`) |
+| ¿Cuántas respuestas puede tener una sola conversación? | `max_replies_per_conversation` (default `200`) |
+| ¿Hay teléfonos o correos a los que el agente no deba contestarles nunca? | `blocked_contacts` (lista; teléfonos por sus dígitos o correos) |
+| ¿Qué temas derivamos siempre a una persona? (por defecto salud, finanzas y legales) | `off_topic_keywords` |
+| ¿Qué palabras consideramos insultos o amenazas? | `abuse_keywords` |
+| Si el negocio no tiene ERP: ¿qué pedidos se derivan en vez de inventar datos? | `erp_request_keywords` |
+| ¿Cuántos segundos esperamos al modelo antes de derivar? | `llm_timeout_seconds` (default `30`) |
+| ¿Cuántas llamadas al modelo por día aceptamos como techo? | `max_model_calls_per_day` (default `2000`) |
+| ¿Qué largo máximo tiene una respuesta? | `max_reply_chars` (default `4096`, el límite de WhatsApp) |
+| ¿Dónde vive el archivo de guardrails? | `GUARDRAILS_CONFIG_PATH` (default `config/guardrails.yaml`) |

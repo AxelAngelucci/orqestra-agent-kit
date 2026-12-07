@@ -11,6 +11,7 @@ that can be swapped from configuration. Nothing in the agent core imports an ada
 | Domain | `src/agent_kit/domain/` | Pure dataclasses and enums, no I/O. `ConversationRef`, `InboundMessage`, `OutboundMessage`, `Contact`, `LeadQualification`, `Decision`, `ToolCallRecord`, `HandoffSummary`, `Approval`, `AuditEvent`, `BusinessProfile`, `Slot`, `Snippet`, `QuoteDraft`… |
 | Ports | `src/agent_kit/ports/` | `typing.Protocol` definitions, all `runtime_checkable`: `ChannelGateway`, `Inbox`, `CRM`, `ERP`, `Calendar`, `KnowledgeBase`, `ConversationStore`, `Queue`, `AuditLog`, `ApprovalStore`, `Scheduler`, `Notifier`. `ports/__init__.py` groups one wired set in the `Ports` dataclass. |
 | Agent core | `src/agent_kit/agent/`, `subagents/`, `observability/` | The six-node graph, the decider, the tool registry, the hooks, the permission policy, the skills/business/prompt loaders, the subagents and the audit recorder. Depends on ports, never on adapters. |
+| Guardrails | `src/agent_kit/guardrails/` | Every rule that protects the agent, at four points of the loop (`inbound`, `model`, `tool`, `outbound`), plus the operator rules of `ops/`. Depends on domain, ports and agent helpers; nothing depends on its internals except through the pipeline. |
 | Adapters | `src/agent_kit/adapters/` | One package per port implementation. An adapter may import `agent_kit.domain`, `agent_kit.ports` and `agent_kit.config` — never another adapter. |
 | Delivery | `src/agent_kit/gateway/`, `src/agent_kit/worker/` | FastAPI app (webhooks, `/health`, `/admin/*`) and the queue worker. |
 | Composition | `src/agent_kit/composition.py` | The only place that knows which adapter satisfies which port: `build_ports(settings)`, `prepare_ports(ports)` (startup work), `build_runtime(settings) -> (Ports, AgentService)`. |
@@ -88,11 +89,20 @@ and either the reply text (N9) or a `HandoffSummary` (N22) on the way out.
 | N15 | Follow-up (24 h / 3 days / 7 days) | `subagents/follow_up.py`, `prompts/seguimiento.md`, `ports/scheduler.py`, `worker/runtime.py` (`Worker._run_due_jobs`) |
 | N16 | Skills | `config/skills/*.md`, `agent/skills.py` |
 | N17 | Tools / MCP (Agenda, CRM, ERP, RAG, Chatwoot) | `agent/tools.py` (native tools), `agent/mcp_tools.py`, `adapters/{crm,erp,calendar,kb}/*` |
-| N18 | PRE hook | `agent/hooks.py::run_pre` |
-| N19 | POST hook | `agent/hooks.py::run_post` |
-| N20 | Permissions | `agent/permissions.py`, `config/permissions.yaml`, `ports/approvals.py`, `gateway/app.py` (`POST /admin/approvals/{approval_id}/decide`) |
+| N18 | PRE hook | `agent/hooks.py::run_pre`, which calls `guardrails/tool/permissions.py::ToolPermissions.verdict`; the tool stage of the pipeline audits the verdict |
+| N19 | POST hook | `agent/hooks.py::run_post`, inside the `tool` stage of `guardrails/` (module `tool/permissions.py` for the gate, `agent/hooks.py` for the record) |
+| N20 | Permissions | `agent/permissions.py`, `config/permissions.yaml`, `guardrails/tool/permissions.py` (the rule), `ports/approvals.py`, `gateway/app.py` (`POST /admin/approvals/{approval_id}/decide`, guarded by `guardrails/ops/admin_auth.py`) |
 | N21 | Logs and traces | `observability/{events,recorder,tracing}.py`, `ports/audit.py`, `adapters/store/*` (`AuditLog`) |
 | N22 | Team persona (inbox: approval / handoff / take control) | `adapters/inbox/chatwoot/inbox.py`, `domain/conversation.py` (`Conversation.status`), `agent/service.py::node_persona`, `worker/runtime.py` (human-in-control skip), `gateway/app.py` (`/admin/*`) |
+
+The guardrails of S11 have no box of their own on the canvas either: they are the
+`inbound`, `model`, `tool` and `outbound` stages of `src/agent_kit/guardrails/`, built by
+`guardrails/factory.py::build_guardrail_pipeline` and wired by `build_agent_service` (the
+service runs the inbound stage before the graph and the outbound stage before a reply is
+stored, `DeciderGuard` wraps every model call with the model stage, and `node_herramienta`
+runs the tool stage next to the PRE hook). Every decision is audited as a `guardrail`
+event; [guardrails.md](guardrails.md) has the table of every rule with its stage, module,
+config keys and audit reasons.
 
 Four things make those boxes run without having a box of their own on the canvas, so they
 are listed here instead: the worker loop (`worker/runtime.py`: queue drain, scheduled-job
@@ -161,17 +171,22 @@ Two status values matter to the agent (`domain/channel.py::InboxStatus`):
 3. **Dequeue** — `Worker.run_once` calls `queue.dequeue_batch()`; each conversation is
    claimed, so two workers never take the same conversation.
 4. **Human gate** — `Worker._handle_batch` skips and acks when the stored status is `OPEN`.
-5. **Agent run** — `AgentService.handle_batch(ref, messages)`: the availability schedule
-   (`agent/schedule.py::decide`, step 5a below), then `store.upsert`, one `message` audit
-   event per inbound message, `store.append_history`, then
+5. **Agent run** — `AgentService.handle_batch(ref, messages)`: `store.upsert`, one
+   `message` audit event per inbound message, `store.append_history`, then the `inbound`
+   guardrails (step 5a below) and finally
    `graph.ainvoke(initial_state, {"configurable": {"thread_id": ref.key}})`.
-5a. **Availability gate** — `decide` reads `agent_availability` from `NEGOCIO.md` (default
-   `always`) and, when the agent is scheduled, `BusinessHours.is_within(now)` converted to the
-   profile `timezone`. `answer` continues to the graph; `handoff` sends `away_message` and runs
-   `_hold_for_the_team` → the shared `_hand_off` with the `horario-equipo` label; `silent`
-   records the batch and leaves the conversation `PENDING`. The same check runs before a
-   scheduled job is sent, and reschedules it for the next agent window instead. Details and
-   audit fields: [permissions.md](permissions.md#availability-schedule).
+5a. **Inbound guardrails** — `guardrails/inbound/` runs in order: `blocked_contacts`,
+   `human_in_control`, `rate_limit`, `availability`, `abuse`, `off_topic`, `erp_availability`.
+   The availability rule (`agent/schedule.py::decide`, read by the `availability` guardrail)
+   reads `agent_availability` from `NEGOCIO.md` (default `always`) and, when the agent is
+   scheduled, `BusinessHours.is_within(now)` converted to the profile `timezone`: `answer`
+   permits the graph, `handoff` sends `away_message` and runs `_hold_for_the_team` → the
+   shared `_hand_off` with the `horario-equipo` label, `silent` blocks and leaves the
+   conversation `PENDING`. The same guardrail is asked before a scheduled job is sent, and
+   reschedules it for the next agent window instead. The other reasons (a blocked contact, a
+   rate limit, an abusive or off-topic message, a missing ERP) have their own effects and
+   audit reasons in [guardrails.md](guardrails.md). Availability details:
+   [permissions.md](permissions.md#availability-schedule).
 6. **Graph** — `contexto` reloads history + contact + qualification + skills, `decidir`
    returns a `Decision` (audited as a `decision` event), `herramienta` runs the tool
    through the hooks (audited as a `tool_call` event), `verificar` checks the result
@@ -189,8 +204,9 @@ scheduled (`_customer_replied_after`), audited as a `decision` event with
 
 ## Audit events
 
-`domain/audit.py::AuditEventType` has seven values, and every event is built by a
-helper in `observability/events.py` so a given kind always carries the same fields:
+`domain/audit.py::AuditEventType` has eight values, and every event is built by a
+helper in `observability/events.py` (or `guardrails/base.py` for the last one) so a given
+kind always carries the same fields:
 
 | Type | Builder | Recorded by |
 |---|---|---|
@@ -201,6 +217,7 @@ helper in `observability/events.py` so a given kind always carries the same fiel
 | `error` | `error_event` | hooks, `verificar`, blocked tools, approval rejection (`approval_rejected`), failed approved call (`approval_failed`), worker failures |
 | `handoff` | `handoff_event` | `node_persona`; also on approval rejection or a failed approved call, through the shared `_hand_off` helper |
 | `approval` | `approval_event` | `node_herramienta` (request) and `resume_approval` (decision) |
+| `guardrail` | `guardrail_event` | `GuardrailPipeline` (every stage), `DeciderGuard` (a failed model call) and the channel gateways (a rejected delivery) |
 
 `AuditRecorder` writes every event to the `AuditLog` port and keeps a per-run buffer
 (the active recorder travels in a `contextvars.ContextVar`) so `HandleResult.events`

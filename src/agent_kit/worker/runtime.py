@@ -39,9 +39,9 @@ from agent_kit.domain import (
     AuditEventType,
     ConversationRef,
     InboundMessage,
-    InboxStatus,
     ScheduledJob,
 )
+from agent_kit.guardrails.inbound.human_in_control import HumanInControl
 from agent_kit.ports import Ports
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,9 @@ class Worker:
 
     async def _handle_batch(self, ref: ConversationRef, messages: Sequence[InboundMessage]) -> None:
         conversation = await self._ports.store.get(ref)
-        if conversation is not None and conversation.status is InboxStatus.OPEN:
+        # The rule (which status means a human owns a conversation) lives in the
+        # guardrails package; the worker keeps its fast path: no turn is built.
+        if conversation is not None and HumanInControl.holds(conversation.status):
             await self._audit(
                 ref,
                 AuditEventType.MESSAGE,

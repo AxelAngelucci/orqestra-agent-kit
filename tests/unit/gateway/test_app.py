@@ -464,6 +464,17 @@ class TestAdminAuth:
 
         assert response.status_code == 401
 
+    def test_admin_routes_accept_the_configured_token(self) -> None:
+        ports = build_ports()
+        settings = make_settings(admin_api_token=TOKEN)
+        with TestClient(build_app(settings, ports, FakeAgentService())) as client:
+            response = client.get(
+                "/admin/approvals/approval-1",
+                headers={"authorization": f"Bearer {TOKEN}"},
+            )
+
+        assert response.status_code == 404  # the token is right; the approval is unknown
+
     def test_admin_routes_reject_a_missing_authorization_header(self) -> None:
         ports = build_ports()
         settings = make_settings(admin_api_token=TOKEN)

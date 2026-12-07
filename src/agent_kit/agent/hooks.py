@@ -21,6 +21,7 @@ from agent_kit.agent.permissions import (
 )
 from agent_kit.agent.tools import ToolContext, ToolError, ToolRegistry
 from agent_kit.domain import Approval, ConversationRef, ToolCallRecord, ToolStatus
+from agent_kit.guardrails.tool.permissions import ToolPermissions
 from agent_kit.observability.events import error_event, tool_call_event
 from agent_kit.observability.recorder import AuditRecorder, current_recorder, peek_recorder
 
@@ -38,14 +39,13 @@ class Hooks:
         return peek_recorder() or self.recorder or current_recorder()
 
     def run_pre(self, tool: str, args: Mapping[str, Any] | None = None) -> PreVerdict:
-        """Validate ``args`` and check the permission policy for ``tool``."""
-        spec = self.tools.get(tool)
-        if spec is None:
-            return Blocked(f"unknown tool: {tool}")
-        problem = spec.validate(args or {})
-        if problem is not None:
-            return Blocked(f"invalid arguments for {tool}: {problem}")
-        return self.policy.evaluate(tool, args or {})
+        """Validate ``args`` and check the permission policy for ``tool``.
+
+        The rule lives in the tool-stage guardrail
+        (:class:`agent_kit.guardrails.tool.permissions.ToolPermissions`); this hook is the
+        caller, so the policy has one implementation.
+        """
+        return ToolPermissions(self.tools, self.policy).verdict(tool, args)
 
     async def run_post(
         self,

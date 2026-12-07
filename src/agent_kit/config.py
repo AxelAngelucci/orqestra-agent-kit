@@ -197,6 +197,8 @@ class Settings(BaseSettings):
 
     # --- Business content and follow-ups -----------------------------------
     business_config_dir: str = "config"
+    #: Guardrail limits and keyword lists (see ``docs/guardrails.md``).
+    guardrails_config_path: str = "config/guardrails.yaml"
     #: Prompt templates (``*.md``), resolved next to ``business_config_dir``.
     prompts_dir: str = "prompts"
     #: IANA zone used by ``NEGOCIO.md`` when the file declares no ``timezone``.

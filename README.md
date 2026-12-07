@@ -45,6 +45,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 - [Canales](#canales)
 - [Integraciones](#integraciones)
 - [Permisos y aprobaciones](#permisos-y-aprobaciones)
+- [Guardrails](#guardrails)
 - [Horarios del agente](#horarios-del-agente)
 - [Persona del agente](#persona-del-agente)
 - [Logs y auditoría](#logs-y-auditoría)
@@ -64,7 +65,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 | Subagentes | Calificador de leads, agendador de turnos, consultor de ERP, escalera de seguimiento (24 h / 72 h / 168 h) |
 | Integraciones | Adaptadores en memoria para todos los puertos (cero credenciales), HubSpot como CRM, contactos de Chatwoot como CRM, ERP opcional (sin ERP, Excel o CSV, Google Sheets, REST/OpenAPI genérico), Google Calendar, base de conocimiento con markdown, texto, PDF, Word, Excel, CSV y JSON |
 | Humano al control | Ciclo `pending`/`open` de Chatwoot, nota privada + etiquetas + aviso en el handoff, y el worker saltea las conversaciones que tomó una persona |
-| Gobierno | `config/permissions.yaml` (`auto`, umbrales de `approval_required`, `blocked`), `POST /admin/approvals/{id}/decide`, rastro de `AuditEvent`, trazas opcionales en LangSmith |
+| Gobierno | `config/permissions.yaml` (`auto`, umbrales de `approval_required`, `blocked`), `POST /admin/approvals/{id}/decide`, `config/guardrails.yaml` (límites, contactos bloqueados, temas sensibles), rastro de `AuditEvent`, trazas opcionales en LangSmith |
 | Extensibilidad | Cualquier servidor MCP externo (stdio o streamable HTTP) declarado en `MCP_SERVERS`; sus herramientas entran al mismo registro, los mismos hooks y los mismos permisos como `<servidor>__<herramienta>` |
 
 ## Arquitectura en criollo
@@ -361,6 +362,39 @@ blocked:                    # nunca, aunque otro patrón las permita
 
 Esquema completo, hooks PRE/POST y casos de error: [docs/permissions.md](docs/permissions.md).
 
+## Guardrails
+
+Un guardrail es una regla chica que decide si el turno sigue, se frena o pasa a una persona.
+Todas viven en un solo lugar (`src/agent_kit/guardrails/`) y se ejecutan en cuatro momentos del
+bucle: **entrada** (antes del grafo), **modelo** (alrededor de cada llamada), **herramienta**
+(antes de cada tool) y **salida** (antes de guardar y enviar la respuesta). Cada decisión queda
+auditada como un evento `guardrail` con `{guardrail, action, reason, severity}`.
+
+Qué te protege hoy:
+
+| Regla | Qué evita |
+|---|---|
+| `webhook_authenticity` | Un webhook que no viene del canal (firma de Chatwoot, Meta o Twilio): se descarta y se audita |
+| `blocked_contacts` | Que el agente le conteste a un teléfono o correo bloqueado: no se envía nada, ni siquiera la derivación |
+| `human_in_control` | Que el bot pise una conversación que ya tomó una persona |
+| `rate_limit` | Un loop de respuestas: 30 por cliente por día y 200 por conversación, y después pasa a una persona |
+| `availability` | Contestar fuera del horario que definiste en `NEGOCIO.md` |
+| `abuse` / `off_topic` | Insultos, amenazas y temas que el negocio no asesora (salud, finanzas, legales): deriva |
+| `erp_availability` | Inventar stock, precios, pedidos o saldos cuando no hay ERP conectado: deriva |
+| `model_resilience` | Que el modelo tarde, falle o se coma el presupuesto: el cliente recibe el `fallback_reply` y la conversación pasa al equipo |
+| `tool_permissions` | Que una herramienta corra sin permiso o sin la aprobación de una persona |
+| `honesty` | Que la respuesta niegue que es un asistente: se reescribe una vez y, si insiste, deriva |
+| `reply_length` | Mensajes más largos que el límite de WhatsApp (4096): se cortan en la última oración completa |
+| `admin_auth` | Que alguien sin el token use `/admin/*` |
+
+Todo se configura en `config/guardrails.yaml`, sin tocar código: los dos límites de respuestas,
+la lista de `blocked_contacts`, las palabras de abuso y los temas sensibles, el timeout y el
+techo diario del modelo y el largo máximo de la respuesta. Si el archivo no está, valen los
+valores que vienen por defecto; si tiene un error, el arranque falla nombrándolo.
+
+El diagrama de las cuatro etapas y cada decisión, con la tabla completa de reglas, claves y
+motivos auditados: [docs/guardrails.md](docs/guardrails.md).
+
 ## Horarios del agente
 
 El negocio decide en `config/NEGOCIO.md` si el agente contesta siempre, solo en horario de
@@ -391,7 +425,8 @@ timezone: America/Argentina/Buenos_Aires
 - **`timezone`**: nombre IANA del horario; si el archivo no lo declara se usa
   `BUSINESS_TIMEZONE` (por defecto `UTC`).
 - **Seguimientos y recordatorios**: si vencen mientras el agente está apagado, no se mandan: se
-  reprograman para la próxima apertura de la ventana del agente.
+  reprograman para la próxima apertura de la ventana del agente. La regla es el guardrail
+  `availability`, el mismo que decide si contesta el bot.
 
 El detalle de cada modo, los eventos de auditoría y las decisiones de diseño:
 [docs/permissions.md](docs/permissions.md#availability-schedule).
@@ -432,8 +467,8 @@ handoff_message: "Te paso con una persona del equipo para seguir con esto."
 ## Logs y auditoría
 
 La auditoría está siempre prendida y es estructurada, por conversación. `AuditEventType` tiene
-siete valores y cada uno se arma con un constructor de `observability/events.py`, así un tipo
-siempre lleva los mismos campos:
+ocho valores y cada uno se arma con un constructor de `observability/events.py` (el último,
+`guardrail`, en `guardrails/base.py`), así un tipo siempre lleva los mismos campos:
 
 | Tipo | Qué guarda |
 |---|---|
@@ -444,6 +479,7 @@ siempre lleva los mismos campos:
 | `error` | error, dónde pasó y un código cuando aplica |
 | `handoff` | quién, qué quiere, etapa y puntaje, etiquetas y próximo paso sugerido |
 | `approval` | id, herramienta, argumentos, estado y quién la decidió |
+| `guardrail` | qué regla decidió, la acción (`permit`/`block`/`handoff`/`modify`), el motivo y la severidad |
 
 Los eventos van al puerto `AuditLog` (memoria o Postgres) y LangSmith es opt-in
 (`LANGSMITH_TRACING=false` por defecto). Tipos, almacenamiento y endpoint de auditoría:
@@ -487,6 +523,7 @@ la misma). Checklist de producción, checkpointer de Postgres y conexión con Ch
 | [docs/channels.md](docs/channels.md) | Agregar un canal; Chatwoot WhatsApp, Meta Cloud API, Twilio, IMAP/SMTP |
 | [docs/integrations.md](docs/integrations.md) | Puertos de CRM/ERP/Calendar/KnowledgeBase, HubSpot, mapeo del ERP REST, Google Calendar, base de conocimiento, servidores MCP, suite de conformidad |
 | [docs/permissions.md](docs/permissions.md) | Esquema de `config/permissions.yaml`, compuertas PRE/POST, flujo de aprobación, handoff, nombres de herramientas MCP |
+| [docs/guardrails.md](docs/guardrails.md) | El paquete `guardrails/`, las cuatro etapas, cada regla con sus claves y motivos auditados, cómo agregar una, lo que viene (olas 2 y 3) |
 | [docs/observability.md](docs/observability.md) | Tipos de `AuditEvent`, dónde se guardan, LangSmith opt-in, endpoint de auditoría del admin |
 | [docs/deployment.md](docs/deployment.md) | Stack de compose, env → `.env`, checklist de producción, checkpointer de Postgres, escalado del worker, Chatwoot aparte |
 | [docs/video-walkthrough.md](docs/video-walkthrough.md) | Las seis partes del guion mapeadas a código y tests |

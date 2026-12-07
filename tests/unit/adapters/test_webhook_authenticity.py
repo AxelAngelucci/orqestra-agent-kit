@@ -9,14 +9,18 @@ import hmac
 from urllib.parse import urlencode
 
 import pytest
+from tests.contract.support import MemoryAuditLog, MemoryConversationStore
 
 from agent_kit.adapters.channels.sms_twilio.gateway import TwilioSMSGateway
 from agent_kit.adapters.channels.whatsapp_meta.gateway import MetaWhatsAppGateway
+from agent_kit.adapters.inbox.chatwoot.gateway import ChatwootWhatsAppGateway
 from agent_kit.adapters.inbox.chatwoot.webhook import (
     SIGNATURE_HEADER,
     TIMESTAMP_HEADER,
+    InvalidSignatureError,
     verify_signature,
 )
+from agent_kit.domain import AuditEventType
 
 SECRET, TS, BODY = "s", "1768478400", b'{"event":"message_created"}'
 
@@ -140,3 +144,57 @@ def test_twilio_signature_covers_every_sorted_param_and_port_variants():
         asyncio.run(gw.parse_inbound(body, {"X-Twilio-Signature": sig_for("https://h/w") + "x"}))
         is None
     )
+
+
+def test_a_rejected_chatwoot_delivery_is_audited_by_the_authenticity_guardrail() -> None:
+    port = MemoryAuditLog()
+    gateway = ChatwootWhatsAppGateway(
+        client=object(),  # type: ignore[arg-type]
+        store=MemoryConversationStore(),
+        channel_account_id="inbox-1",
+        secret=SECRET,
+        clock=lambda: int(TS),
+        audit=port,
+    )
+
+    with pytest.raises(InvalidSignatureError):
+        asyncio.run(gateway.parse_inbound(BODY, {SIGNATURE_HEADER: sig(BODY, secret="other")}))
+
+    events = [event for event in port.events if event.type is AuditEventType.GUARDRAIL]
+    assert [event.data for event in events] == [
+        {
+            "guardrail": "webhook_authenticity",
+            "action": "block",
+            "reason": "signature_invalid",
+            "severity": "warning",
+        }
+    ]
+    assert events[0].conversation.channel_account_id == "inbox-1"
+
+
+def test_a_signed_chatwoot_delivery_writes_no_guardrail_event() -> None:
+    port = MemoryAuditLog()
+    gateway = ChatwootWhatsAppGateway(
+        client=object(),  # type: ignore[arg-type]
+        store=MemoryConversationStore(),
+        channel_account_id="inbox-1",
+        secret=SECRET,
+        clock=lambda: int(TS),
+        audit=port,
+    )
+
+    payload = b'{"event":"typing_on"}'
+    asyncio.run(
+        gateway.parse_inbound(
+            payload,
+            {
+                SIGNATURE_HEADER: "sha256="
+                + hmac.new(
+                    SECRET.encode(), f"{TS}.".encode() + payload, hashlib.sha256
+                ).hexdigest(),
+                TIMESTAMP_HEADER: TS,
+            },
+        )
+    )
+
+    assert port.events == []

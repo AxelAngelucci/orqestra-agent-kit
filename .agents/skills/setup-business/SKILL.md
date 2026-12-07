@@ -3,7 +3,7 @@ name: setup-business
 description: "Trigger: set up, configure, inicializar, configurar, empezar, onboarding, first run, \"no sé de tecnología\", non-technical user opens this project. Guide a non-technical business owner through configuring agent-kit step by step, collecting the company's data in plain language and writing it into config/NEGOCIO.md, .env and the adapter settings."
 metadata:
   author: gentleman-programming
-  version: "1.5"
+  version: "1.6"
 ---
 
 # Setup interview for agent-kit
@@ -39,11 +39,18 @@ get the agent working for their business, especially when they are not a develop
      - En los casos con planilla o archivo, preguntá cada cuánto releerlo y escribí `ERP_RELOAD_SECONDS` (por defecto `300`; con `0` lee en cada consulta).
 9. **AI model and external tools** (`.env`): LLM provider and key (Section D). Ask whether they want to plug external MCP tool servers; default is none.
 10. **Human handoff and approvals** (`config/permissions.yaml`): explain in plain words what the agent does alone versus what waits for a person, and set the money threshold with the owner (Section E).
-11. **Run and verify.**
+11. **Revisar los guardrails** (`config/guardrails.yaml`): explicá en una frase que los guardrails son los límites que protegen al negocio (cuántas respuestas por cliente por día, a quién no responderle nunca, qué temas se derivan siempre a una persona). Preguntá de a una y escribí los valores en `config/guardrails.yaml` (Section E del cuestionario):
+    - **Límites de respuesta**: `max_replies_per_customer_per_day` (por defecto `30`) y `max_replies_per_conversation` (por defecto `200`). Si se pasan, la conversación pasa a una persona con una nota privada; el cliente recibe la frase natural de derivación. Nunca se avisa al equipo por este límite: el punto es que el agente se calle antes de convertirse en un spam.
+    - **Contactos bloqueados**: `blocked_contacts`, la lista de teléfonos o correos que nunca deben recibir respuesta (un proveedor, un número de prueba, alguien que insultó al equipo). Aclarale que al contacto bloqueado no se le contesta nada, ni siquiera la derivación.
+    - **Temas sensibles**: `off_topic_keywords` (por defecto salud, finanzas y legales) y `abuse_keywords` (insultos y amenazas). Con esos mensajes el agente no improvisa: deriva a una persona con el resumen.
+    - **Si el negocio no tiene ERP** (`ERP_ADAPTER=none`), `erp_request_keywords` decide qué pedidos se derivan en vez de inventar datos (stock, precios, pedidos, saldos).
+    - **Calidad y costo del modelo**: `llm_timeout_seconds` (por defecto `30`), `max_model_calls_per_day` (por defecto `2000`) y `max_reply_chars` (por defecto `4096`). Explicá que un mensaje más largo se corta en la última oración completa y que si el modelo no contesta a tiempo el cliente recibe el `fallback_reply` y la conversación va a una persona.
+    - Dejá `ok` el resto de las listas (`honesty_denial_phrases`) y decile que se pueden editar después en el mismo archivo. Mostrá el archivo escrito y confirmá antes de seguir.
+12. **Run and verify.**
    - `make test` must pass.
    - Start the agent with `make run-worker` and the gateway with `make run-api`; open `http://localhost:8000/health` and show the user the JSON (adapter names and channels).
    - With Docker available, `make compose-up` and check the same URL.
-12. **Close.** Tell the user what is configured, what is left as demo data, and the three most common next steps (connect Chatwoot, connect the real CRM/ERP, send a test message).
+13. **Close.** Tell the user what is configured, what is left as demo data, and the three most common next steps (connect Chatwoot, connect the real CRM/ERP, send a test message).
 
 ## Decision gates
 
@@ -63,6 +70,8 @@ get the agent working for their business, especially when they are not a develop
 | A document is a scanned PDF or an image | Say the knowledge base reads text only; offer to transcribe it (the user dictates or pastes the text) and save it as Markdown. |
 | The user dropped a file in the chat but the runtime did not deliver its bytes | Do not pretend it arrived: say you cannot read attachments in this session and offer options (b) or (c). |
 | A file is skipped by the load report | Show the reason from the report and offer to convert the file (for example Excel → CSV) or write its content as Markdown. |
+| El dueño quiere que el agente conteste siempre, incluso al contacto bloqueado o fuera de los límites | Explicá que los guardrails no se negocian desde el prompt: `blocked_contacts` y los límites de respuestas están para proteger al negocio. Si insiste, ajustá el número (por ejemplo subir `max_replies_per_customer_per_day`) y sacá al contacto de la lista, pero no apagues la regla. |
+| El dueño pregunta por qué el agente derivó una conversación | Leé el evento `guardrail` de la conversación (etapa, `guardrail`, `action` y `reason`) en la auditoría y traducí el motivo: `rate_limit`, `abuse`, `off_topic`, `erp_unavailable`, `honesty_denial`, `team_hours`. |
 
 ## Output contract
 
@@ -71,5 +80,6 @@ At the end, print a checklist: each section with `done` or `pending (what is mis
 ## References
 
 - `references/questionnaire.md` — the questions in order, each mapped to the file and key to write. It is kept in sync with `config/env.example` by `tests/unit/test_setup_skill_sync.py`.
+- `docs/guardrails.md` — every limit of `config/guardrails.yaml`, what each guardrail protects and how to add one.
 - `prompts/` — the words the agent sends to the model, one file per role. `docs/integrations.md` explains how to edit or add one.
 - `docs/deployment.md`, `docs/channels.md`, `docs/integrations.md` — details when the user asks for more.

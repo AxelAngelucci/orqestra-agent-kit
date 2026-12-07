@@ -20,6 +20,7 @@ class AuditEventType(StrEnum):
     ERROR = "error"
     HANDOFF = "handoff"
     APPROVAL = "approval"
+    GUARDRAIL = "guardrail"
 
 
 @dataclass(frozen=True, slots=True)
