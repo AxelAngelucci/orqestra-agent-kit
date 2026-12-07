@@ -83,6 +83,12 @@ further pieces keep the model honest:
 No credential is required, and the rest of the agent (channels, CRM, calendar,
 knowledge base) works unchanged.
 
+With any ERP adapter the outbound `prices_from_erp` guardrail completes the rule: a reply
+that carries a price, total or discount the ERP did not return has the figure removed and
+the business confirmation phrase added. The knowledge base is for policies and
+procedures; a poisoned document cannot change a price answer, because the figure has to
+come from the tool result.
+
 ### Spreadsheet ERP (`ERP_ADAPTER=excel` / `sheets`)
 
 Both adapters read the same layout and turn it into the catalogue `MemoryERP` already

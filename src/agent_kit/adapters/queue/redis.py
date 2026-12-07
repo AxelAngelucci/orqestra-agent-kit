@@ -156,6 +156,14 @@ class RedisQueue:
         """Sorted set of conversations waiting for the debounce window."""
         return self._key("pending")
 
+    def dead_letter_key(self, ref: ConversationRef) -> str:
+        """Redis key holding the dead-letter messages of ``ref``."""
+        return self._key("deadletter", ref.key)
+
+    def dead_letters_key(self) -> str:
+        """Set of conversation keys that have dead-letter messages."""
+        return self._key("deadletters")
+
     def refs_key(self) -> str:
         """Hash of serialized conversation references."""
         return self._key("refs")
@@ -235,6 +243,32 @@ class RedisQueue:
             await pipe.execute()
         await self._release(self.claim_key(ref))
 
+    async def dead_letter(self, ref: ConversationRef) -> None:
+        """Move the in-flight batch of ``ref`` to the dead-letter list."""
+        payloads = await self.client.lrange(self.inflight_key(ref), 0, -1)
+        if not payloads:
+            return
+        async with self.client.pipeline(transaction=True) as pipe:
+            pipe.delete(self.inflight_key(ref))
+            pipe.rpush(self.dead_letter_key(ref), *payloads)
+            pipe.hset(self.refs_key(), ref.key, _ref_to_json(ref))
+            pipe.sadd(self.dead_letters_key(), ref.key)
+            await pipe.execute()
+        await self._release(self.claim_key(ref))
+
+    async def list_dead_letters(self) -> list[tuple[ConversationRef, list[InboundMessage]]]:
+        """The dead-letter batches, one entry per conversation key."""
+        keys = await self.client.smembers(self.dead_letters_key())
+        batches: list[tuple[ConversationRef, list[InboundMessage]]] = []
+        for candidate in keys:
+            key = _decode(candidate)
+            ref = await self._load_ref(key)
+            if ref is None:
+                continue
+            payloads = await self.client.lrange(self._dead_letter_key_for(key), 0, -1)
+            batches.append((ref, [_message_from_json(item) for item in cast(list[str], payloads)]))
+        return batches
+
     # --- internals --------------------------------------------------------
 
     def _now_ms(self) -> int:
@@ -248,6 +282,9 @@ class RedisQueue:
 
     def _claim_key_for(self, key: str) -> str:
         return self._key("claim", key)
+
+    def _dead_letter_key_for(self, key: str) -> str:
+        return self._key("deadletter", key)
 
     async def _claim(self, key: str) -> bool:
         claimed = await self.client.set(

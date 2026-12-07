@@ -1,7 +1,9 @@
-"""Ops guardrails: the rules of the operator surfaces (admin API today).
+"""Ops guardrails: the rules of the operator surfaces and the worker's duties.
 
 They are not part of the four message stages: :class:`AdminAuthorization` guards the
-``/admin/*`` routes, and wave 2 adds dead-letter/alert/health rules here.
+``/admin/*`` routes, :class:`DeadLetter` bounds the retries of a batch,
+:class:`ErrorAlert` watches the error rate and :class:`WorkerHealth` is the heartbeat
+``/health`` reports.
 """
 
 from __future__ import annotations
@@ -12,10 +14,35 @@ from agent_kit.guardrails.ops.admin_auth import (
     ADMIN_TOKEN_INVALID,
     AdminAuthorization,
 )
+from agent_kit.guardrails.ops.dead_letter import (
+    DEAD_LETTER,
+    DEAD_LETTER_NOTE,
+    MAX_REQUEUE_REACHED,
+    DeadLetter,
+    dead_letter_event,
+)
+from agent_kit.guardrails.ops.error_alert import (
+    ERROR_ALERT,
+    ERROR_RATE,
+    ErrorAlert,
+    error_alert_event,
+)
+from agent_kit.guardrails.ops.health import WorkerHealth, worker_health
 
 __all__ = [
     "ADMIN_AUTH",
     "ADMIN_DISABLED",
     "ADMIN_TOKEN_INVALID",
+    "DEAD_LETTER",
+    "DEAD_LETTER_NOTE",
+    "ERROR_ALERT",
+    "ERROR_RATE",
+    "MAX_REQUEUE_REACHED",
     "AdminAuthorization",
+    "DeadLetter",
+    "ErrorAlert",
+    "WorkerHealth",
+    "dead_letter_event",
+    "error_alert_event",
+    "worker_health",
 ]

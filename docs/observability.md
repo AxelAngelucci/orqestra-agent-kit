@@ -88,6 +88,34 @@ curl https://agent.example.com/admin/conversations/whatsapp:1:+5491155500000/aud
   `{"supported": false, "events": []}`. Use `for_conversation` from a script (or the
   database) until the reader is aligned.
 
+## Personal data: masked outside, real in the audit log
+
+The audit log is the system of record and keeps the real values. What leaves the process
+is masked by `agent_kit.guardrails.data.pii_masking.mask_pii`, which compiles the
+`pii_patterns` list from `config/guardrails.yaml` (phones, emails, DNI and CUIT by
+default) and replaces each match with `***`.
+
+- **Logs.** `PIIMaskingFilter` rewrites `record.msg` and `record.args`; the worker
+  installs it at startup (`install_pii_masking(patterns)`, from `Worker.run_forever`) and
+  the gateway does the same in its lifespan. A line like
+  `contacto ada@example.com` reaches the handler as `contacto ***`.
+- **External tracing.** `observability/tracing.py::mask_trace_text(text)` is the single
+  masking entry point for the text an exporter hands to LangSmith; it calls the same
+  helper, so the patterns are shared.
+- **Not masked:** the `audit_events` rows and the stored transcripts. A person reading
+  the admin audit endpoint sees the real conversation, which is what an incident review
+  needs.
+
+## Retention
+
+`retention_days` (365 by default) is a data guardrail: the worker runs
+`RetentionPruner.prune(now)` once a day, deleting audit events and transcripts older than
+the cutoff. It uses the optional `delete_older_than(cutoff)` capability of a sink:
+adapters that expose it (the Postgres stores) are pruned, adapters that do not (the
+in-memory ones) are reported as skipped in the log line
+`retention pruned audit=… transcripts=… skipped=…`. A failed prune is logged and retried
+on the next tick; it never blocks the tick.
+
 ## Logs
 
 - `python -m agent_kit.worker` configures `logging.basicConfig` with
@@ -131,10 +159,18 @@ can use:
                "store": "memory", "queue": "memory", "inbox": "none"},
   "channels": [],
   "queue": {"depth": null, "debounce_seconds": 8.0, "batch_size": 20},
+  "worker": {"last_tick_at": "2026-01-15T12:00:00+00:00",
+             "last_error_at": "2026-01-15T11:59:00+00:00", "dead_letters": 0},
   "agent_service": true
 }
 ```
 
 `queue.depth` is reported only when the queue adapter exposes a `depth` capability
-(coroutine or integer attribute); otherwise it is `null`. `agent_service` reports whether
-the process finished wiring `build_runtime` (the FastAPI lifespan does that).
+(coroutine or integer attribute); otherwise it is `null`. `worker` is the heartbeat of
+`guardrails/ops/health.py::WorkerHealth`: the worker records every tick, every failed
+batch or job and every dead letter, and the gateway reads the same process-wide object
+(`build_app(..., health=WorkerHealth())` injects a fresh one in tests). In the compose
+topology the gateway and the worker are separate processes, so the heartbeat reflects the
+process that serves `/health`; the durable cross-process trail is the audit log.
+`agent_service` reports whether the process finished wiring `build_runtime` (the FastAPI
+lifespan does that).

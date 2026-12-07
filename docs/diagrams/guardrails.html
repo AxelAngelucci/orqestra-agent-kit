@@ -134,12 +134,16 @@
   <text x="232" y="504" class="mono" fill="#A3A29C" font-size="9.5">agent_availability · horario del equipo</text>
 
   <rect x="216" y="524" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
-  <text x="232" y="541" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">abuse + off_topic</text>
-  <text x="232" y="556" class="mono" fill="#A3A29C" font-size="9.5">abuse_keywords · off_topic_keywords</text>
+  <text x="232" y="541" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">abuse + off_topic + model_review</text>
+  <text x="232" y="556" class="mono" fill="#A3A29C" font-size="9.5">keywords · modelo opcional</text>
 
   <rect x="216" y="576" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
   <text x="232" y="593" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">erp_availability</text>
   <text x="232" y="608" class="mono" fill="#A3A29C" font-size="9.5">ERP_ADAPTER=none · erp_request_keywords</text>
+
+  <rect x="216" y="628" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="232" y="645" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">prompt_injection</text>
+  <text x="232" y="660" class="mono" fill="#A3A29C" font-size="9.5">prompt_injection_patterns · deriva</text>
 
   <!-- lane 2: modelo -->
   <rect x="556" y="264" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
@@ -172,6 +176,10 @@
   <text x="1252" y="333" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">reply_length</text>
   <text x="1252" y="348" class="mono" fill="#A3A29C" font-size="9.5">max_reply_chars = 4096 · corta en oración</text>
 
+  <rect x="1236" y="368" width="272" height="40" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1252" y="385" class="sans" fill="#F4F3EE" font-size="13" font-weight="600">prices_from_erp</text>
+  <text x="1252" y="400" class="mono" fill="#A3A29C" font-size="9.5">cifra sin ERP → frase de confirmación</text>
+
   <!-- outcomes -->
   <rect x="196" y="692" width="312" height="64" rx="6" fill="#20100D" stroke="#B4462F" stroke-width="1.2"/>
   <text x="216" y="717" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Block</text>
@@ -190,6 +198,10 @@
   <text x="216" y="837" class="sans" fill="#F4F3EE" font-size="15" font-weight="600">Log de auditoría</text>
   <text x="216" y="858" class="mono" fill="#A3A29C" font-size="10.5">un evento guardrail por decisión · {guardrail, action, reason, severity} · AuditEventType.GUARDRAIL</text>
   <text x="1508" y="846" class="mono" fill="#A3A29C" font-size="10" letter-spacing="0.10em" text-anchor="end">NUNCA SE APAGA</text>
+
+  <!-- data + ops duties (not a stage) -->
+  <text x="196" y="898" class="mono" fill="#A3A29C" font-size="10">data · pii_masking (mascara logs y trazas) · retention_days = 365 (poda diaria)</text>
+  <text x="196" y="916" class="mono" fill="#A3A29C" font-size="10">ops · dead_letter (3 intentos) · error_alert (5 errores / 10 min) · worker_health en /health</text>
 
   <!-- legend -->
   <line x1="48" y1="936" x2="1552" y2="936" stroke="url(#guardrails-rule)" stroke-width="1"/>

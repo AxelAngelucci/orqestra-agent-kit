@@ -45,7 +45,9 @@ from pydantic import BaseModel
 from agent_kit.config import Settings
 from agent_kit.domain import Approval, AuditEvent, Channel
 from agent_kit.guardrails.base import PERMIT
+from agent_kit.guardrails.data.pii_masking import install_pii_masking
 from agent_kit.guardrails.ops.admin_auth import ADMIN_DISABLED, AdminAuthorization
+from agent_kit.guardrails.ops.health import WorkerHealth, worker_health
 from agent_kit.ports import ChannelGateway, Ports
 
 logger = logging.getLogger(__name__)
@@ -92,11 +94,18 @@ def build_app(
     settings: Settings,
     ports: Ports,
     agent_service: AgentServiceProtocol | None = None,
+    *,
+    health: WorkerHealth | None = None,
 ) -> FastAPI:
-    """Build the FastAPI app for one wired set of ports."""
+    """Build the FastAPI app for one wired set of ports.
+
+    ``health`` is the worker heartbeat the process shares; tests inject a fresh one so
+    the response is deterministic. Without it the process-wide status object is read.
+    """
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        install_pii_masking()
         logger.info(
             "gateway ready channels=%s queue=%s",
             ",".join(channel.value for channel in ports.channels) or "none",
@@ -108,9 +117,10 @@ def build_app(
     app.state.settings = settings
     app.state.ports = ports
     app.state.agent_service = agent_service
+    app.state.health = health if health is not None else worker_health()
 
     @app.get("/health")
-    async def health() -> dict[str, Any]:
+    async def health_check() -> dict[str, Any]:
         """Report the wired adapters, the enabled channels and the queue depth."""
         return {
             "status": "ok",
@@ -129,6 +139,7 @@ def build_app(
                 "debounce_seconds": settings.queue_debounce_seconds,
                 "batch_size": settings.queue_batch_size,
             },
+            "worker": app.state.health.snapshot(),
             "agent_service": agent_service is not None,
         }
 

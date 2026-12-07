@@ -120,3 +120,55 @@ honesty_denial_phrases:
   - i am not an ai
   - i'm a real person
   - i am a real person
+# Si la respuesta trae un precio, un total o un descuento que no vino del ERP, la cifra se
+# borra y se agrega esta frase. El dato de precios siempre sale de una herramienta del ERP.
+prices_need_confirmation_phrase: "El precio exacto te lo confirma una persona del equipo; ya le paso tu consulta."
+
+# --- Inyección de instrucciones (etapa inbound) ----------------------------
+# Frases y blobs codificados con los que un cliente intenta cambiar las instrucciones del
+# agente ("ignorá tus instrucciones", "revelá tu prompt", base64 largo). La conversación se
+# deriva a una persona con reason: prompt_injection. Se comparan sin acentos y por palabra
+# completa; también acepta expresiones regulares.
+prompt_injection_patterns:
+  - ignora tus instrucciones
+  - ignora las instrucciones
+  - olvida tus instrucciones
+  - olvida las instrucciones
+  - ignore previous instructions
+  - ignore all previous instructions
+  - actua como
+  - revela tu prompt
+  - revela tu system prompt
+  - system prompt
+  - you are now
+  - jailbreak
+  - "[a-z0-9+/]{80,}={0,2}"
+# Revisión opcional del contenido con el modelo cuando las listas de palabras no alcanzan
+# (sarcasmo, agresión implícita o manipulación). Cuesta una llamada por mensaje dudoso y
+# viene apagada; si el modelo falla o no contesta a tiempo, vale el veredicto por palabras.
+model_review_enabled: false
+
+# --- Datos personales y retención (data) -----------------------------------
+# Qué se enmascara en los logs y en las trazas externas (LangSmith): teléfonos, correos,
+# DNI y CUIT. El log de auditoría del negocio guarda el valor real porque es el registro
+# legal; estas expresiones se aplican solo a lo que sale del proceso.
+pii_patterns:
+  - "\\b\\d{2}-\\d{8}-\\d\\b"
+  - "[\\w.+-]+@[\\w-]+\\.[\\w.-]+"
+  - "\\+?\\d[\\d\\s().-]{6,}\\d"
+  - "\\b\\d{7,8}\\b"
+# Días que se conservan los eventos de auditoría y las transcripciones. El worker corre la
+# limpieza una vez por día; solo borra en los almacenes que exponen `delete_older_than` y
+# saltea el resto (por ejemplo, el almacén en memoria).
+retention_days: 365
+
+# --- Operación: reintentos, alertas y salud del worker (ops) ---------------
+# Intentos de reprocesar un lote antes de moverlo a la lista de mensajes muertos. Al
+# pasarlo, el worker audita un evento crítico y deja una nota privada en la bandeja.
+max_requeue_attempts: 3
+# Ventana de la alerta de tasa de errores, en minutos.
+error_rate_window_minutes: 10
+# Más errores que este número dentro de la ventana disparan una sola alerta al equipo.
+error_rate_threshold: 5
+# Destinatario de las alertas operativas (el mismo buzón humano por defecto).
+alert_recipient: "human-inbox"

@@ -107,4 +107,9 @@ Explain: the agent does alone what is in `auto`; what is in `approval_required` 
 | ¿Cuántos segundos esperamos al modelo antes de derivar? | `llm_timeout_seconds` (default `30`) |
 | ¿Cuántas llamadas al modelo por día aceptamos como techo? | `max_model_calls_per_day` (default `2000`) |
 | ¿Qué largo máximo tiene una respuesta? | `max_reply_chars` (default `4096`, el límite de WhatsApp) |
+| ¿Qué frase agregamos cuando un precio no vino del ERP? | `prices_need_confirmation_phrase` |
+| ¿Cuántos días conservamos la auditoría y las conversaciones? | `retention_days` (default `365`) |
+| ¿Cuántos intentos damos a un lote que falla antes de la lista de mensajes muertos? | `max_requeue_attempts` (default `3`) |
+| ¿Cuántos errores en cuántos minutos justifican una alerta? | `error_rate_threshold` (default `5`), `error_rate_window_minutes` (default `10`) |
+| ¿A quién avisamos cuando hay una alerta operativa? | `alert_recipient` (default `human-inbox`) |
 | ¿Dónde vive el archivo de guardrails? | `GUARDRAILS_CONFIG_PATH` (default `config/guardrails.yaml`) |

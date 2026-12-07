@@ -3,7 +3,7 @@ name: setup-business
 description: "Trigger: set up, configure, inicializar, configurar, empezar, onboarding, first run, \"no sé de tecnología\", non-technical user opens this project. Guide a non-technical business owner through configuring agent-kit step by step, collecting the company's data in plain language and writing it into config/NEGOCIO.md, .env and the adapter settings."
 metadata:
   author: gentleman-programming
-  version: "1.6"
+  version: "1.7"
 ---
 
 # Setup interview for agent-kit
@@ -45,6 +45,10 @@ get the agent working for their business, especially when they are not a develop
     - **Temas sensibles**: `off_topic_keywords` (por defecto salud, finanzas y legales) y `abuse_keywords` (insultos y amenazas). Con esos mensajes el agente no improvisa: deriva a una persona con el resumen.
     - **Si el negocio no tiene ERP** (`ERP_ADAPTER=none`), `erp_request_keywords` decide qué pedidos se derivan en vez de inventar datos (stock, precios, pedidos, saldos).
     - **Calidad y costo del modelo**: `llm_timeout_seconds` (por defecto `30`), `max_model_calls_per_day` (por defecto `2000`) y `max_reply_chars` (por defecto `4096`). Explicá que un mensaje más largo se corta en la última oración completa y que si el modelo no contesta a tiempo el cliente recibe el `fallback_reply` y la conversación va a una persona.
+    - **Precios solo del ERP**: `prices_need_confirmation_phrase` es la frase que se agrega cuando el agente escribió un precio, total o descuento que no vino del ERP (la cifra se borra). Preguntá si la quiere cambiar y escribila en el idioma del negocio.
+    - **Datos personales y retención**: `pii_patterns` enmascara teléfonos, correos, DNI y CUIT en los logs y en las trazas externas (el log de auditoría guarda el valor real). Preguntá cuántos días quiere conservar la auditoría y las conversaciones y escribí `retention_days` (por defecto `365`).
+    - **Mensajes muertos y alertas**: preguntá cuántos intentos quiere antes de dejar un lote en la lista de mensajes muertos (`max_requeue_attempts`, por defecto `3`), cuántos errores en cuántos minutos justifican una alerta (`error_rate_threshold` y `error_rate_window_minutes`, por defecto `5` y `10`) y a qué correo o bandeja se avisa (`alert_recipient`, por defecto el buzón humano).
+    - **Inyección y revisión opcional**: dejá `prompt_injection_patterns` y `model_review_enabled: false` como vienen. Explicá que la revisión con el modelo es opcional, cuesta una llamada por mensaje dudoso y, si falla, vale el veredicto por palabras.
     - Dejá `ok` el resto de las listas (`honesty_denial_phrases`) y decile que se pueden editar después en el mismo archivo. Mostrá el archivo escrito y confirmá antes de seguir.
 12. **Run and verify.**
    - `make test` must pass.
@@ -71,7 +75,8 @@ get the agent working for their business, especially when they are not a develop
 | The user dropped a file in the chat but the runtime did not deliver its bytes | Do not pretend it arrived: say you cannot read attachments in this session and offer options (b) or (c). |
 | A file is skipped by the load report | Show the reason from the report and offer to convert the file (for example Excel → CSV) or write its content as Markdown. |
 | El dueño quiere que el agente conteste siempre, incluso al contacto bloqueado o fuera de los límites | Explicá que los guardrails no se negocian desde el prompt: `blocked_contacts` y los límites de respuestas están para proteger al negocio. Si insiste, ajustá el número (por ejemplo subir `max_replies_per_customer_per_day`) y sacá al contacto de la lista, pero no apagues la regla. |
-| El dueño pregunta por qué el agente derivó una conversación | Leé el evento `guardrail` de la conversación (etapa, `guardrail`, `action` y `reason`) en la auditoría y traducí el motivo: `rate_limit`, `abuse`, `off_topic`, `erp_unavailable`, `honesty_denial`, `team_hours`. |
+| El dueño pregunta por qué el agente derivó una conversación | Leé el evento `guardrail` de la conversación (etapa, `guardrail`, `action` y `reason`) en la auditoría y traducí el motivo: `rate_limit`, `abuse`, `off_topic`, `prompt_injection`, `model_review_flagged`, `erp_unavailable`, `honesty_denial`, `team_hours`. |
+| El dueño pregunta por qué el agente no repitió un precio | Explicá que `prices_from_erp` borra cualquier cifra que no venga del resultado del ERP y agrega la frase de confirmación; si el precio es correcto, verificá que la herramienta del ERP lo haya devuelto. |
 
 ## Output contract
 

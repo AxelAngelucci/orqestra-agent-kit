@@ -20,7 +20,7 @@ from agent_kit.observability.recorder import (
     reset_recorder,
     use_recorder,
 )
-from agent_kit.observability.tracing import configure_tracing, tracing_enabled
+from agent_kit.observability.tracing import configure_tracing, mask_trace_text, tracing_enabled
 
 __all__ = [
     "AuditRecorder",
@@ -32,6 +32,7 @@ __all__ = [
     "error_event",
     "handoff_event",
     "latency_event",
+    "mask_trace_text",
     "message_event",
     "peek_recorder",
     "reset_recorder",

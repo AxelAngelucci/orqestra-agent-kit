@@ -56,6 +56,8 @@ class MemoryQueue:
         self._clock = clock
         self._pending: dict[str, _Pending] = {}
         self._in_flight: dict[str, list[InboundMessage]] = {}
+        self.dead_letters: dict[str, list[InboundMessage]] = {}
+        self._dead_refs: dict[str, ConversationRef] = {}
         self._lock = asyncio.Lock()
 
     @classmethod
@@ -127,6 +129,28 @@ class MemoryQueue:
             else:
                 entry.messages[:0] = restored
                 entry.first_at = now
+
+    async def dead_letter(self, ref: ConversationRef) -> None:
+        """Move the in-flight batch of ``ref`` to the dead-letter list."""
+        async with self._lock:
+            messages = self._in_flight.pop(ref.key, [])
+            if not messages:
+                return
+            self.dead_letters[ref.key] = messages
+            self._dead_refs[ref.key] = ref
+
+    async def list_dead_letters(self) -> list[tuple[ConversationRef, list[InboundMessage]]]:
+        """The dead-letter batches, in insertion order."""
+        return [
+            (self._dead_refs[key], messages)
+            for key, messages in self.dead_letters.items()
+            if key in self._dead_refs
+        ]
+
+    @property
+    def dead_letter_count(self) -> int:
+        """How many batches are in the dead-letter list."""
+        return len(self.dead_letters)
 
 
 __all__ = ["MemoryQueue"]

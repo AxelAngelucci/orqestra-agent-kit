@@ -22,6 +22,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
 from agent_kit.agent.decider import (
+    ContentReviewer,
     Decider,
     DecisionContext,
     LLMDecider,
@@ -60,7 +61,9 @@ from agent_kit.domain import (
 from agent_kit.domain.business import BusinessHours
 from agent_kit.guardrails.base import BLOCK, MODIFY
 from agent_kit.guardrails.content.abuse import ABUSE_DETECTED
+from agent_kit.guardrails.content.model_review import MODEL_REVIEW_FLAGGED, Reviewer
 from agent_kit.guardrails.content.off_topic import OFF_TOPIC_DETECTED
+from agent_kit.guardrails.content.prompt_injection import PROMPT_INJECTION_DETECTED
 from agent_kit.guardrails.context import GuardrailContext
 from agent_kit.guardrails.factory import build_guardrail_pipeline
 from agent_kit.guardrails.inbound.availability import AVAILABILITY, Availability
@@ -69,6 +72,7 @@ from agent_kit.guardrails.inbound.rate_limit import RATE_LIMIT_REACHED
 from agent_kit.guardrails.loader import GuardrailsConfig, load_guardrails_config
 from agent_kit.guardrails.model.resilience import DeciderGuard
 from agent_kit.guardrails.outbound.honesty import HONESTY_DENIAL
+from agent_kit.guardrails.outbound.prices_from_erp import PRICE_NOT_FROM_ERP
 from agent_kit.guardrails.registry import GuardrailOutcome
 from agent_kit.guardrails.tool.erp_availability import ERP_UNAVAILABLE
 from agent_kit.observability.events import (
@@ -112,7 +116,10 @@ _GUARDRAIL_NOTES: dict[str, str] = {
     RATE_LIMIT_REACHED: "el cliente alcanzó el límite de respuestas del agente",
     ABUSE_DETECTED: "el cliente usó lenguaje abusivo o amenazas",
     OFF_TOPIC_DETECTED: "el cliente preguntó por un tema que el negocio no asesora",
+    PROMPT_INJECTION_DETECTED: "el mensaje intentó cambiar las instrucciones del agente",
+    MODEL_REVIEW_FLAGGED: "el mensaje parece abusivo, fuera de tema o una manipulación",
     ERP_UNAVAILABLE: "el cliente pidió stock, precios, pedidos o saldos y no hay ERP conectado",
+    PRICE_NOT_FROM_ERP: "el agente repitió un precio que no vino del ERP",
     HONESTY_DENIAL: "el agente no pudo responder sin negar que es un asistente digital",
     HUMAN_IN_CONTROL: "una persona del equipo tiene la conversación abierta",
 }
@@ -137,6 +144,7 @@ class AgentService:
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         clock: Callable[[], datetime] | None = None,
         guardrails: GuardrailsConfig | None = None,
+        model_reviewer: Reviewer | None = None,
     ) -> None:
         self.settings = settings
         self.ports = ports
@@ -164,6 +172,7 @@ class AgentService:
             tools=tools,
             policy=policy,
             availability=self.availability,
+            model_reviewer=model_reviewer,
         )
         self.model_guard = DeciderGuard(
             decider, pipeline=self.guardrails, config=self.guardrail_config, clock=self._clock
@@ -671,12 +680,18 @@ class AgentService:
         draft from the reply composer before it gives up.
         """
         now = self._clock()
+        tool_calls: tuple[ToolCallRecord, ...] = ()
+        if state is not None:
+            tool_call = state.get("tool_call")
+            if tool_call is not None:
+                tool_calls = (tool_call,)
         context = self._guardrail_context(
             conversation,
             now=now,
             state=state,
             reply=text,
             can_recompose=state is not None and self.composer is not None,
+            tool_calls=tool_calls,
         )
         outcome = await self.guardrails.run("outbound", context)
         if (
@@ -706,6 +721,7 @@ class AgentService:
         reply: str | None = None,
         state: Estado | None = None,
         can_recompose: bool = False,
+        tool_calls: Sequence[ToolCallRecord] = (),
     ) -> GuardrailContext:
         """The snapshot of one turn the guardrails judge."""
         return GuardrailContext(
@@ -717,6 +733,7 @@ class AgentService:
             settings=self.settings,
             status=status,
             reply=reply,
+            tool_calls=tool_calls,
             can_recompose=can_recompose,
         )
 
@@ -1032,6 +1049,11 @@ def build_agent_service(
 
     guardrails = guardrails or _load_guardrails(settings)
     resolved_decider: Decider = decider or LLMDecider(settings, prompts=prompts)
+    model_reviewer = (
+        resolved_decider.review_content
+        if guardrails.model_review_enabled and isinstance(resolved_decider, ContentReviewer)
+        else None
+    )
     if qualifier is None:
         if settings.llm_configured and isinstance(resolved_decider, LLMDecider):
             qualifier = Qualifier(model=resolved_decider.chat_model(), prompts=prompts)
@@ -1057,6 +1079,7 @@ def build_agent_service(
         checkpointer=checkpointer,
         clock=clock,
         guardrails=guardrails,
+        model_reviewer=model_reviewer,
     )
 
 

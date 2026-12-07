@@ -380,17 +380,30 @@ Qué te protege hoy:
 | `rate_limit` | Un loop de respuestas: 30 por cliente por día y 200 por conversación, y después pasa a una persona |
 | `availability` | Contestar fuera del horario que definiste en `NEGOCIO.md` |
 | `abuse` / `off_topic` | Insultos, amenazas y temas que el negocio no asesora (salud, finanzas, legales): deriva |
+| `prompt_injection` | Que un cliente intente cambiar las instrucciones del agente ("ignorá tus instrucciones", "revelá tu prompt", blobs codificados): deriva antes de llegar al modelo |
+| `model_review` | Opcional (`model_review_enabled`, apagado): cuando las palabras no alcanzan, el modelo dice si el mensaje es abusivo, fuera de tema o una manipulación; si falla, vale el veredicto por palabras |
 | `erp_availability` | Inventar stock, precios, pedidos o saldos cuando no hay ERP conectado: deriva |
 | `model_resilience` | Que el modelo tarde, falle o se coma el presupuesto: el cliente recibe el `fallback_reply` y la conversación pasa al equipo |
 | `tool_permissions` | Que una herramienta corra sin permiso o sin la aprobación de una persona |
 | `honesty` | Que la respuesta niegue que es un asistente: se reescribe una vez y, si insiste, deriva |
+| `prices_from_erp` | Que el agente repita un precio, total o descuento que no vino del ERP: la cifra se borra y se agrega la frase de confirmación |
 | `reply_length` | Mensajes más largos que el límite de WhatsApp (4096): se cortan en la última oración completa |
 | `admin_auth` | Que alguien sin el token use `/admin/*` |
+| `dead_letter` | Que un lote falle para siempre: después de 3 intentos queda en la lista de mensajes muertos, con evento crítico y nota privada |
+| `error_alert` | Que el worker falle en silencio: más de 5 errores en 10 minutos avisan al equipo una vez y quedan auditados como críticos |
+| `retention` | Que la auditoría y las transcripciones se guarden para siempre: se podan una vez por día a los 365 días (solo en los almacenes que lo soportan) |
+| `pii_masking` | Que teléfonos, correos, DNI y CUIT salgan en los logs o en las trazas de LangSmith: se enmascaran; el log de auditoría conserva el valor real |
 
 Todo se configura en `config/guardrails.yaml`, sin tocar código: los dos límites de respuestas,
-la lista de `blocked_contacts`, las palabras de abuso y los temas sensibles, el timeout y el
-techo diario del modelo y el largo máximo de la respuesta. Si el archivo no está, valen los
-valores que vienen por defecto; si tiene un error, el arranque falla nombrándolo.
+la lista de `blocked_contacts`, las palabras de abuso, los temas sensibles y los patrones de
+inyección, el timeout y el techo diario del modelo, el largo máximo de la respuesta, la frase
+de confirmación de precios, los patrones de datos personales, los días de retención, los
+intentos antes de la lista de mensajes muertos y el umbral de la alerta de errores. Si el
+archivo no está, valen los valores que vienen por defecto; si tiene un error, el arranque
+falla nombrándolo.
+
+`GET /health` agrega el latido del worker (`last_tick_at`, `last_error_at`, `dead_letters`)
+al lado de los adaptadores y la cola.
 
 El diagrama de las cuatro etapas y cada decisión, con la tabla completa de reglas, claves y
 motivos auditados: [docs/guardrails.md](docs/guardrails.md).

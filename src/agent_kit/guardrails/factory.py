@@ -24,10 +24,14 @@ stage matters — the cheapest and most decisive rule goes first:
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from agent_kit.agent.permissions import PermissionPolicy
 from agent_kit.agent.tools import ToolRegistry
 from agent_kit.guardrails.content.abuse import Abuse
+from agent_kit.guardrails.content.model_review import ModelReview
 from agent_kit.guardrails.content.off_topic import OffTopic
+from agent_kit.guardrails.content.prompt_injection import PromptInjection
 from agent_kit.guardrails.inbound.availability import Availability
 from agent_kit.guardrails.inbound.blocked_contacts import BlockedContacts
 from agent_kit.guardrails.inbound.human_in_control import HumanInControl
@@ -36,6 +40,7 @@ from agent_kit.guardrails.loader import GuardrailsConfig
 from agent_kit.guardrails.model.resilience import ModelResilience
 from agent_kit.guardrails.outbound.honesty import Honesty
 from agent_kit.guardrails.outbound.length import ReplyLength
+from agent_kit.guardrails.outbound.prices_from_erp import PricesFromErp
 from agent_kit.guardrails.registry import GuardrailPipeline
 from agent_kit.guardrails.tool.erp_availability import ErpAvailability
 from agent_kit.guardrails.tool.permissions import ToolPermissions
@@ -51,13 +56,15 @@ def build_guardrail_pipeline(
     tools: ToolRegistry | None = None,
     policy: PermissionPolicy | None = None,
     availability: Availability | None = None,
+    model_reviewer: Callable[[str], Awaitable[bool | None]] | None = None,
 ) -> GuardrailPipeline:
     """Register every guardrail that does not need a running turn.
 
     ``tools`` and ``policy`` add the ``tool_permissions`` guardrail; without them the
     tool stage stays empty (a bare pipeline for tests and for the gateway).
     ``availability`` lets the caller keep the instance (``handle_job`` asks it whether a
-    scheduled job may be sent right now).
+    scheduled job may be sent right now). ``model_reviewer`` registers the optional
+    model-based content check, and only when ``model_review_enabled`` is true.
     The webhook authenticity guardrail is registered per channel gateway, because only a
     gateway holds a verifier; the model resilience guardrail is added here so the model
     stage is complete, and :class:`~agent_kit.guardrails.model.resilience.DeciderGuard`
@@ -79,6 +86,12 @@ def build_guardrail_pipeline(
     pipeline.register("inbound", availability or Availability())
     pipeline.register("inbound", Abuse(config.abuse_keywords))
     pipeline.register("inbound", OffTopic(config.off_topic_keywords))
+    if config.model_review_enabled and model_reviewer is not None:
+        pipeline.register(
+            "inbound",
+            ModelReview(model_reviewer, timeout_seconds=config.llm_timeout_seconds),
+        )
+    pipeline.register("inbound", PromptInjection(config.prompt_injection_patterns))
     pipeline.register("inbound", ErpAvailability(config.erp_request_keywords))
 
     pipeline.register(
@@ -90,6 +103,7 @@ def build_guardrail_pipeline(
         pipeline.register("tool", ToolPermissions(tools, policy))
 
     pipeline.register("outbound", Honesty(config.honesty_denial_phrases))
+    pipeline.register("outbound", PricesFromErp(config.prices_need_confirmation_phrase))
     pipeline.register("outbound", ReplyLength(config.max_reply_chars))
     return pipeline
 

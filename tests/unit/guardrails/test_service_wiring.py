@@ -70,7 +70,7 @@ async def test_a_normal_turn_audits_every_stage_it_passed() -> None:
     names = [event["guardrail"] for event in guardrail_events(result)]
     assert names[:1] == ["blocked_contacts"]
     assert "availability" in names
-    assert names[-2:] == ["honesty", "reply_length"]
+    assert names[-3:] == ["honesty", "prices_from_erp", "reply_length"]
     assert all(
         set(event) == {"guardrail", "action", "reason", "severity"}
         for event in guardrail_events(result)
@@ -372,11 +372,12 @@ def test_the_pipeline_registers_every_guardrail_of_the_shipped_wiring() -> None:
         "availability",
         "abuse",
         "off_topic",
+        "prompt_injection",
         "erp_availability",
     )
     assert registered["model"] == ("model_resilience",)
     assert registered["tool"] == ("tool_permissions",)
-    assert registered["outbound"] == ("honesty", "reply_length")
+    assert registered["outbound"] == ("honesty", "prices_from_erp", "reply_length")
 
 
 def test_a_missing_guardrails_file_falls_back_to_the_shipped_defaults() -> None:

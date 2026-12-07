@@ -18,6 +18,49 @@ from pydantic import BaseModel, ConfigDict, Field
 #: Default reply cap: the WhatsApp text message limit.
 DEFAULT_MAX_REPLY_CHARS = 4096
 
+#: How long the audit log and the transcripts are kept, in days.
+DEFAULT_RETENTION_DAYS = 365
+
+#: How many failed attempts a batch gets before it becomes a dead letter.
+DEFAULT_MAX_REQUEUE_ATTEMPTS = 3
+
+#: Error-rate alert: window and the number of errors that exceeds it.
+DEFAULT_ERROR_RATE_WINDOW_MINUTES = 10
+DEFAULT_ERROR_RATE_THRESHOLD = 5
+
+#: Whoever receives an operational alert (the team inbox by default).
+DEFAULT_ALERT_RECIPIENT = "human-inbox"
+
+#: The sentence appended when a price did not come from the ERP.
+DEFAULT_PRICES_NEED_CONFIRMATION_PHRASE = (
+    "El precio exacto te lo confirma una persona del equipo; ya le paso tu consulta."
+)
+
+#: Personal data masked in logs and external traces (the audit log keeps the real value).
+DEFAULT_PII_PATTERNS: tuple[str, ...] = (
+    r"\b\d{2}-\d{8}-\d\b",
+    r"[\w.+-]+@[\w-]+\.[\w.-]+",
+    r"\+?\d[\d\s().-]{6,}\d",
+    r"\b\d{7,8}\b",
+)
+
+#: Phrases that try to override the assistant's instructions, or long encoded blobs.
+DEFAULT_PROMPT_INJECTION_PATTERNS: tuple[str, ...] = (
+    "ignora tus instrucciones",
+    "ignora las instrucciones",
+    "olvida tus instrucciones",
+    "olvida las instrucciones",
+    "ignore previous instructions",
+    "ignore all previous instructions",
+    "actua como",
+    "revela tu prompt",
+    "revela tu system prompt",
+    "system prompt",
+    "you are now",
+    "jailbreak",
+    r"[a-z0-9+/]{80,}={0,2}",
+)
+
 #: Default per-customer daily and per-conversation reply caps.
 DEFAULT_MAX_REPLIES_PER_CUSTOMER_PER_DAY = 30
 DEFAULT_MAX_REPLIES_PER_CONVERSATION = 200
@@ -143,6 +186,32 @@ class GuardrailsConfig(BaseModel):
     honesty_denial_phrases: list[str] = Field(
         default_factory=lambda: list(DEFAULT_HONESTY_DENIAL_PHRASES)
     )
+    #: A figure that did not come from the ERP is removed and this phrase is added.
+    prices_need_confirmation_phrase: str = DEFAULT_PRICES_NEED_CONFIRMATION_PHRASE
+
+    # --- content: prompt injection (inbound) ------------------------------
+    #: Phrases and encoded blobs that try to override the assistant's instructions.
+    prompt_injection_patterns: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_PROMPT_INJECTION_PATTERNS)
+    )
+    #: Ask the model when the keyword rules are inconclusive (costs one call).
+    model_review_enabled: bool = False
+
+    # --- data: PII masking and retention ----------------------------------
+    #: Patterns masked in logs and external traces (the audit log keeps the real value).
+    pii_patterns: list[str] = Field(default_factory=lambda: list(DEFAULT_PII_PATTERNS))
+    #: Days the audit events and transcripts are kept before the daily prune.
+    retention_days: int = Field(default=DEFAULT_RETENTION_DAYS, gt=0)
+
+    # --- ops: dead letters, alerts and health -----------------------------
+    #: Failed attempts before the worker moves a batch to the dead-letter list.
+    max_requeue_attempts: int = Field(default=DEFAULT_MAX_REQUEUE_ATTEMPTS, gt=0)
+    #: Window of the error-rate alert, in minutes.
+    error_rate_window_minutes: int = Field(default=DEFAULT_ERROR_RATE_WINDOW_MINUTES, gt=0)
+    #: More errors than this inside the window raises one alert.
+    error_rate_threshold: int = Field(default=DEFAULT_ERROR_RATE_THRESHOLD, gt=0)
+    #: Recipient of an operational alert.
+    alert_recipient: str = DEFAULT_ALERT_RECIPIENT
 
 
 def load_guardrails_config(path: str | Path) -> GuardrailsConfig:
@@ -166,14 +235,22 @@ def load_guardrails_config(path: str | Path) -> GuardrailsConfig:
 
 __all__ = [
     "DEFAULT_ABUSE_KEYWORDS",
+    "DEFAULT_ALERT_RECIPIENT",
     "DEFAULT_ERP_REQUEST_KEYWORDS",
+    "DEFAULT_ERROR_RATE_THRESHOLD",
+    "DEFAULT_ERROR_RATE_WINDOW_MINUTES",
     "DEFAULT_HONESTY_DENIAL_PHRASES",
     "DEFAULT_LLM_TIMEOUT_SECONDS",
     "DEFAULT_MAX_MODEL_CALLS_PER_DAY",
     "DEFAULT_MAX_REPLIES_PER_CONVERSATION",
     "DEFAULT_MAX_REPLIES_PER_CUSTOMER_PER_DAY",
     "DEFAULT_MAX_REPLY_CHARS",
+    "DEFAULT_MAX_REQUEUE_ATTEMPTS",
     "DEFAULT_OFF_TOPIC_KEYWORDS",
+    "DEFAULT_PII_PATTERNS",
+    "DEFAULT_PRICES_NEED_CONFIRMATION_PHRASE",
+    "DEFAULT_PROMPT_INJECTION_PATTERNS",
+    "DEFAULT_RETENTION_DAYS",
     "GuardrailsConfig",
     "load_guardrails_config",
 ]

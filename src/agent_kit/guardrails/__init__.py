@@ -24,9 +24,14 @@ Layout
 ``tool/``
     Around a tool call: the permission policy and the ERP availability rule.
 ``outbound/``
-    Before storing and sending the reply: honesty and length.
-``data/``, ``ops/``, ``evals/``
-    Reserved for wave 2 and wave 3 (PII, alerts, golden conversations).
+    Before storing and sending the reply: honesty, prices from the ERP and length.
+``data/``
+    What leaves the process (PII masking) and how long the trail lives (retention).
+``ops/``
+    Operator rules and worker duties: the admin token, dead letters, error alerts and
+    the health heartbeat.
+``evals/``
+    Reserved for wave 3 (golden conversations and red-team cases).
 """
 
 from __future__ import annotations

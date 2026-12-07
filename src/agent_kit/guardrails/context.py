@@ -18,6 +18,7 @@ from agent_kit.domain.business import BusinessProfile
 from agent_kit.domain.channel import InboxStatus
 from agent_kit.domain.conversation import Message
 from agent_kit.domain.messages import ConversationRef, InboundMessage
+from agent_kit.domain.tools import ToolCallRecord
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,8 @@ class GuardrailContext:
     #: The tool about to run, at the tool stage.
     tool: str | None = None
     tool_args: Mapping[str, Any] = field(default_factory=dict)
+    #: Tool calls already made by this turn (the outbound price rule reads their results).
+    tool_calls: Sequence[ToolCallRecord] = ()
     #: Model calls already spent by this turn and by today (model stage).
     model_calls_this_turn: int = 0
     model_calls_today: int = 0

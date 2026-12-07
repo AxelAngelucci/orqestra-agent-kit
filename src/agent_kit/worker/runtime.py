@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import signal
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
@@ -41,7 +43,13 @@ from agent_kit.domain import (
     InboundMessage,
     ScheduledJob,
 )
+from agent_kit.guardrails.data.pii_masking import install_pii_masking
+from agent_kit.guardrails.data.retention import Retention, RetentionPruner
 from agent_kit.guardrails.inbound.human_in_control import HumanInControl
+from agent_kit.guardrails.loader import GuardrailsConfig, load_guardrails_config
+from agent_kit.guardrails.ops.dead_letter import DeadLetter, dead_letter_event
+from agent_kit.guardrails.ops.error_alert import ErrorAlert, error_alert_event
+from agent_kit.guardrails.ops.health import WorkerHealth, worker_health
 from agent_kit.ports import Ports
 
 logger = logging.getLogger(__name__)
@@ -96,6 +104,9 @@ class Worker:
         *,
         email_poller: EmailPollerPort | None = None,
         idle_seconds: float = 1.0,
+        guardrails: GuardrailsConfig | None = None,
+        clock: Callable[[], datetime] | None = None,
+        health: WorkerHealth | None = None,
     ) -> None:
         self._settings = settings
         self._ports = ports
@@ -105,6 +116,30 @@ class Worker:
             email_poller if email_poller is not None else _build_email_poller(settings)
         )
         self._stop = asyncio.Event()
+        self._guardrails = guardrails or _load_guardrails(settings)
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._health = health if health is not None else worker_health()
+        self._dead_letter = DeadLetter(self._guardrails.max_requeue_attempts)
+        self._error_alert = ErrorAlert(
+            window_minutes=self._guardrails.error_rate_window_minutes,
+            threshold=self._guardrails.error_rate_threshold,
+        )
+        self._retention = Retention(
+            RetentionPruner(
+                retention_days=self._guardrails.retention_days,
+                audit=ports.audit,
+                store=ports.store,
+            )
+        )
+        self._attempts: dict[str, int] = {}
+        self._error_times: list[datetime] = []
+        self._alerted = False
+        self._last_prune: date | None = None
+
+    @property
+    def health(self) -> WorkerHealth:
+        """The heartbeat this worker updates on every tick."""
+        return self._health
 
     @property
     def email_poller(self) -> EmailPollerPort | None:
@@ -117,9 +152,12 @@ class Worker:
 
     async def run_once(self) -> TickResult:
         """Run one poll/dequeue/schedule cycle and report what it did."""
+        now = self._clock()
         emails = await self._poll_email()
         batches = await self._drain_queue()
         jobs = await self._run_due_jobs()
+        await self._run_retention(now)
+        self._health.record_tick(now)
         result = TickResult(batches=batches, jobs=jobs, emails=emails)
         if batches or jobs or emails:
             logger.info("worker tick batches=%d jobs=%d emails=%d", batches, jobs, emails)
@@ -127,6 +165,7 @@ class Worker:
 
     async def run_forever(self) -> None:
         """Loop until ``request_stop`` or a termination signal arrives."""
+        install_pii_masking(self._guardrails.pii_patterns)
         self._install_stop_handlers()
         logger.info("worker started")
         try:
@@ -175,12 +214,37 @@ class Worker:
             if result.reply:
                 await self._ports.gateway_for(ref.channel).send(ref, result.reply)
         except Exception as exc:
+            now = self._clock()
             await self._audit(
                 ref, AuditEventType.ERROR, {"error": str(exc), "count": len(messages)}
             )
+            self._health.record_error(now)
+            await self._maybe_alert(ref, now)
+            attempts = self._attempts.get(ref.key, 0) + 1
+            self._attempts[ref.key] = attempts
+            if self._dead_letter.should_move(attempts) and await self._move_to_dead_letter(ref):
+                self._attempts.pop(ref.key, None)
+                self._health.record_dead_letter()
+                await self._ports.audit.record(
+                    dead_letter_event(ref, attempts=attempts, error=str(exc))
+                )
+                if self._ports.inbox is not None:
+                    await self._ports.inbox.add_private_note(ref, self._dead_letter.note())
+                logger.error(
+                    "batch for %s moved to the dead-letter list after %d attempts",
+                    ref.key,
+                    attempts,
+                )
+                return
             await self._ports.queue.requeue(ref, messages)
-            logger.exception("batch failed for %s; requeued %d messages", ref.key, len(messages))
+            logger.exception(
+                "batch failed for %s; requeued %d messages (attempt %d)",
+                ref.key,
+                len(messages),
+                attempts,
+            )
             return
+        self._attempts.pop(ref.key, None)
         await self._ports.queue.ack(ref)
 
     async def _run_due_jobs(self) -> int:
@@ -193,13 +257,68 @@ class Worker:
                         job.conversation, result.reply
                     )
             except Exception as exc:
+                now = self._clock()
                 await self._audit(
                     job.conversation,
                     AuditEventType.ERROR,
                     {"error": str(exc), "job": job.id},
                 )
+                self._health.record_error(now)
+                await self._maybe_alert(job.conversation, now)
                 logger.exception("scheduled job %s failed", job.id)
         return len(jobs)
+
+    async def _run_retention(self, now: datetime) -> None:
+        """Prune once a day, even when the tick had no other work."""
+        if self._last_prune == now.date():
+            return
+        try:
+            report = await self._retention.apply(now)
+        except Exception:
+            logger.exception("retention prune failed; retrying on the next tick")
+            return
+        self._last_prune = now.date()
+        logger.info(
+            "retention pruned audit=%d transcripts=%d skipped=%s",
+            report.deleted_audit,
+            report.deleted_transcripts,
+            ",".join(report.skipped) or "none",
+        )
+
+    async def _maybe_alert(self, ref: ConversationRef, now: datetime) -> None:
+        """Notify the team once when the error rate passes the configured threshold."""
+        self._error_times = self._error_alert.in_window(
+            [*self._error_times, now],
+            now,
+        )
+        count = len(self._error_times)
+        if not self._error_alert.should_alert(count):
+            self._alerted = False
+            return
+        if self._alerted:
+            return
+        self._alerted = True
+        await self._ports.notifier.notify(
+            self._guardrails.alert_recipient, self._error_alert.message(count)
+        )
+        await self._ports.audit.record(
+            error_alert_event(
+                ref,
+                count=count,
+                window_minutes=self._guardrails.error_rate_window_minutes,
+                threshold=self._guardrails.error_rate_threshold,
+            )
+        )
+
+    async def _move_to_dead_letter(self, ref: ConversationRef) -> bool:
+        """Move the in-flight batch when the wired queue supports a dead-letter list."""
+        move = getattr(self._ports.queue, "dead_letter", None)
+        if not callable(move):
+            return False
+        result = move(ref)
+        if inspect.isawaitable(result):
+            await result
+        return True
 
     async def _audit(
         self, ref: ConversationRef, event_type: AuditEventType, data: dict[str, object]
@@ -224,6 +343,18 @@ class Worker:
                 # Windows event loops cannot watch signals; fall back to signal.signal.
                 with contextlib.suppress(ValueError, OSError):
                     signal.signal(sig, lambda *_: loop.call_soon_threadsafe(self.request_stop))
+
+
+def _load_guardrails(settings: Settings) -> GuardrailsConfig:
+    """Read the guardrails file, falling back to the shipped defaults when it is absent."""
+    path = Path(settings.guardrails_config_path)
+    if not path.exists():
+        logger.warning(
+            "no guardrails file at %s: using the shipped defaults",
+            settings.guardrails_config_path,
+        )
+        return GuardrailsConfig()
+    return load_guardrails_config(path)
 
 
 def _build_email_poller(settings: Settings) -> EmailPollerPort | None:
