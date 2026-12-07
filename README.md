@@ -58,7 +58,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 | Bucle del agente | Grafo LangGraph de seis nodos con un hilo por conversación (checkpointer), registro de herramientas, hooks PRE/POST y permisos cerrados por defecto |
 | Herramientas de negocio | CRM (buscar/crear contacto, etapa, nota, próximo paso), ERP (stock, precio, estado de pedido, saldo, cotización, pedido), agenda (horarios libres, reservar, reprogramar, cancelar), búsqueda en la base de conocimiento, notas y etiquetas en la bandeja |
 | Subagentes | Calificador de leads, agendador de turnos, consultor de ERP, escalera de seguimiento (24 h / 72 h / 168 h) |
-| Integraciones | Adaptadores en memoria para todos los puertos (cero credenciales), HubSpot como CRM, contactos de Chatwoot como CRM, ERP REST/OpenAPI genérico, Google Calendar, base de conocimiento en markdown |
+| Integraciones | Adaptadores en memoria para todos los puertos (cero credenciales), HubSpot como CRM, contactos de Chatwoot como CRM, ERP REST/OpenAPI genérico, Google Calendar, base de conocimiento con markdown, texto, PDF, Word, Excel, CSV y JSON |
 | Humano al control | Ciclo `pending`/`open` de Chatwoot, nota privada + etiquetas + aviso en el handoff, y el worker saltea las conversaciones que tomó una persona |
 | Gobierno | `config/permissions.yaml` (`auto`, umbrales de `approval_required`, `blocked`), `POST /admin/approvals/{id}/decide`, rastro de `AuditEvent`, trazas opcionales en LangSmith |
 | Extensibilidad | Cualquier servidor MCP externo (stdio o streamable HTTP) declarado en `MCP_SERVERS`; sus herramientas entran al mismo registro, los mismos hooks y los mismos permisos como `<servidor>__<herramienta>` |
@@ -121,8 +121,9 @@ make compose-up  # docker compose -f deploy/docker-compose.yml up --build -d
 Todos los puertos arrancan con un adaptador en memoria (`CRM_ADAPTER=memory`, `ERP_ADAPTER=memory`,
 `CALENDAR_ADAPTER=memory`, `KB_ADAPTER=memory`, `STORE_ADAPTER=memory`, `QUEUE_ADAPTER=memory`,
 `INBOX_ADAPTER=none`) y todos los canales están apagados. `config/erp/memory.yaml` siembra un
-catálogo de demo, y `config/NEGOCIO.md` más `config/skills/*.md` más `config/knowledge/*.md` dan el
-contenido del negocio. Así la API, el worker y la suite de tests corren sin una sola clave.
+catálogo de demo, y `config/NEGOCIO.md` más `config/skills/*.md` más los documentos de
+`config/knowledge/` dan el contenido del negocio. Así la API, el worker y la suite de tests corren
+sin una sola clave.
 
 ## Qué pasa sin clave de IA
 
@@ -176,7 +177,8 @@ Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente 
 
 - **Contenido del negocio**: `config/NEGOCIO.md` (el archivo del negocio que se inyecta en el
   prompt), `config/skills/*.md` (procedimientos en español con front matter YAML y disparadores),
-  `config/knowledge/*.md` (base de conocimiento), `config/erp/*.yaml` (catálogos y mapeos del ERP),
+  `config/knowledge/` (documentos de la base de conocimiento, con `README.md` que explica qué
+  archivos se pueden dejar), `config/erp/*.yaml` (catálogos y mapeos del ERP),
   `config/permissions.yaml` (política de herramientas).
 
 ## Canales
@@ -218,7 +220,15 @@ Cada sistema del negocio está detrás de un puerto, así que el agente llama a 
   (`config/erp/rest.example.yaml`): paths, métodos, mapeo de respuesta y dónde viaja la API key.
   No hay ningún ERP compilado adentro.
 - **Agenda**: `memory` (grilla de 30 minutos) o `google` (Google Calendar con service account).
-- **Base de conocimiento**: markdown en memoria; usa embeddings solo cuando hay `LLM_API_KEY`.
+- **Base de conocimiento**: los documentos de `config/knowledge/` —markdown, texto plano, PDF,
+  Word, Excel (`.xlsx`/`.xlsm`), CSV/TSV, JSON y JSONL— se leen de forma recursiva y se cortan por
+  sección (título, página, hoja, registro); usa embeddings solo cuando hay `LLM_API_KEY`. En las
+  planillas, la primera fila son las columnas y cada fila queda como `columna: valor; …`, con los
+  números tal cual están escritos (`1999.99` sigue siendo `1999.99`). Un archivo roto o de otro
+  formato se saltea con un aviso en vez de romper la base, y
+  `uv run python -m agent_kit.adapters.kb config/knowledge` imprime qué se leyó y qué se salteó.
+  Los documentos van a la base de conocimiento; precios y stock en vivo, al ERP (o a un
+  `precios.csv` como paso previo).
 - **MCP**: `MCP_SERVERS` es una lista JSON de `{name, transport, command?, args?, env?, url?,
   headers?}`. Las herramientas se registran como `<servidor>__<herramienta>` y se matchean por ese
   nombre en `config/permissions.yaml`, con los mismos hooks y permisos que las nativas. Ejemplo:

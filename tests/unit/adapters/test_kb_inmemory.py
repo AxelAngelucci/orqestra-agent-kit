@@ -19,7 +19,10 @@ def test_inmemory_knowledge_base_satisfies_the_port() -> None:
 
 
 def test_knowledge_base_ships_the_three_spanish_documents() -> None:
-    assert sorted(path.name for path in KNOWLEDGE_DIR.glob("*.md")) == sorted(DOCUMENTS)
+    names = {path.name for path in KNOWLEDGE_DIR.glob("*.md")}
+
+    assert set(DOCUMENTS) <= names
+    assert "README.md" in names, "the folder carries its own instructions"
 
 
 async def test_knowledge_base_conformance() -> None:

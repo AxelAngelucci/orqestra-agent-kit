@@ -54,7 +54,7 @@ Explain: `memory` = works now with demo data, nothing to connect. Real integrati
 | Demo data for the memory ERP | `config/erp/memory.yaml` |
 | ¿Cómo agendan turnos? (nada / Google Calendar) | `CALENDAR_ADAPTER` (`memory` or `google`) |
 | Google: archivo de cuenta de servicio, id del calendario | `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` |
-| ¿Tienen documentos con garantías, trámites, precios, preguntas frecuentes? | `config/knowledge/*.md` (one file per topic, plain text), `KB_ADAPTER` (`memory`) |
+| ¿Tienen documentos con garantías, trámites, precios, preguntas frecuentes? | `config/knowledge/` (one file per topic: markdown, text, PDF, Word, Excel, CSV/TSV, JSON or JSONL; the folder's `README.md` explains the rules), `KB_ADAPTER` (`memory`). After copying the files, run `uv run python -m agent_kit.adapters.kb config/knowledge` and show the report: skipped files name the reason |
 | ¿Dónde se guarda la memoria del agente? (nada por ahora / Postgres) | `STORE_ADAPTER` (`memory` or `postgres`) |
 | ¿Cuántas horas después escribe el seguimiento a un lead que no contestó? | `FOLLOW_UP_SCHEDULE_HOURS` (default `[24, 72, 168]`) |
 | ¿Dónde se guardan los documentos del negocio? | `BUSINESS_CONFIG_DIR` (default `config`) |

@@ -1,8 +1,10 @@
-"""In-memory knowledge base: markdown documents, heading chunks, offline retrieval.
+"""In-memory knowledge base: documents of every supported format, offline retrieval.
 
-The adapter loads every ``*.md`` file of a directory (``config/knowledge`` in the
-boilerplate), splits each document into one chunk per heading, and answers
-``search`` with the best matching chunks.
+The adapter loads the business documents of a directory (``config/knowledge`` in the
+boilerplate) through :mod:`agent_kit.adapters.kb.loaders` — markdown, plain text, PDF,
+Word, Excel, CSV/TSV, JSON and JSONL — splits each document into one chunk per section
+(heading, page, sheet, record) and answers ``search`` with the most relevant chunks. A
+corrupt or unsupported file is skipped and reported instead of breaking the corpus.
 
 Two retrievers, one interface:
 
@@ -17,6 +19,7 @@ The Spanish business documents are the content; the code is English.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import unicodedata
@@ -24,16 +27,31 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent_kit.adapters.kb.loaders import (
+    MAX_CHARS,
+    SUPPORTED_EXTENSIONS,
+    LoaderError,
+    RawDocument,
+    extract_documents,
+)
 from agent_kit.config import Settings, get_settings
 from agent_kit.domain.knowledge import Snippet
 
-#: Subdirectory of ``Settings.business_config_dir`` holding the markdown files.
+logger = logging.getLogger(__name__)
+
+#: Subdirectory of ``Settings.business_config_dir`` holding the business documents.
 KNOWLEDGE_SUBDIR = "knowledge"
 
 #: Embedding model used when ``Settings.llm_api_key`` is set.
 EMBEDDING_MODEL = "text-embedding-3-small"
 
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(?P<title>.+?)[ \t]*#*[ \t]*$", re.MULTILINE)
+#: Chunk size used unless the caller asks for another one.
+DEFAULT_MAX_CHARS = MAX_CHARS
+
+#: A README in the corpus folder explains the folder; it is not business knowledge.
+FOLDER_README = "readme.md"
+FOLDER_README_REASON = "folder README, not business knowledge"
+
 _WORD = re.compile(r"[^a-z0-9]+")
 
 #: Ignored when scoring: very common Spanish/English words carry no signal.
@@ -97,11 +115,65 @@ STOPWORDS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class _Chunk:
-    """One heading section of one document."""
+    """One section of one document."""
 
     id: str
     text: str
     source: str
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedFile:
+    """One file that contributed documents, with how many chunks it produced."""
+
+    source: str
+    documents: int
+    chunks: int
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedFile:
+    """One file that was not loaded, and the reason the user can act on."""
+
+    source: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class LoadReport:
+    """What the knowledge base read and what it left out, in directory order."""
+
+    loaded: tuple[LoadedFile, ...] = ()
+    skipped: tuple[SkippedFile, ...] = ()
+
+    @property
+    def chunks(self) -> int:
+        """Total chunks contributed by the loaded files."""
+        return sum(entry.chunks for entry in self.loaded)
+
+    def lines(self) -> list[str]:
+        """The report as printable lines (used by the CLI and the docs)."""
+        if self.loaded:
+            lines = [f"loaded {_plural(len(self.loaded), 'file')}, {self.chunks} chunks"]
+            lines += [
+                f"  {entry.source}: {_plural(entry.documents, 'document')}, "
+                f"{_plural(entry.chunks, 'chunk')}"
+                for entry in self.loaded
+            ]
+        else:
+            lines = ["no documents loaded"]
+        if self.skipped:
+            lines.append(f"skipped {_plural(len(self.skipped), 'file')}")
+            lines += [f"  {entry.source}: {entry.reason}" for entry in self.skipped]
+        return lines
+
+    def describe(self) -> str:
+        """The printable report as a single string."""
+        return "\n".join(self.lines())
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
 class InMemoryKnowledgeBase:
@@ -121,9 +193,13 @@ class InMemoryKnowledgeBase:
             else Path(self._settings.business_config_dir) / KNOWLEDGE_SUBDIR
         )
         self._max_chars = max_chars
-        self._chunks = _load_documents(self._documents_dir, max_chars=max_chars)
+        self._chunks, self._report = load_documents_dir(self._documents_dir, max_chars=max_chars)
         self._index: list[dict[str, float]] = _tfidf_vectors(self._chunks)
         self._vectors: list[list[float]] | None = None
+
+    def load_report(self) -> LoadReport:
+        """Which files were loaded (with chunk counts) and which were skipped, and why."""
+        return self._report
 
     @property
     def snippets(self) -> list[Snippet]:
@@ -180,36 +256,59 @@ class InMemoryKnowledgeBase:
         return [_cosine_dense(query_vector, vector) for vector in self._vectors]
 
 
-def _load_documents(directory: Path, *, max_chars: int) -> list[_Chunk]:
-    """Split every markdown file of ``directory`` into one chunk per heading."""
+def load_documents_dir(
+    directory: Path, *, max_chars: int = DEFAULT_MAX_CHARS
+) -> tuple[list[_Chunk], LoadReport]:
+    """Read every supported file under ``directory`` into chunks, recursing into folders.
+
+    One unreadable file never sinks the corpus: it is logged once, recorded in the
+    report and the walk continues with the next file.
+    """
     if not directory.is_dir():
-        return []
+        return [], LoadReport()
     chunks: list[_Chunk] = []
     used: set[str] = set()
-    for path in sorted(directory.glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        for title, body in _sections(text):
-            chunk_text = f"{title}\n\n{body}".strip()
-            for part in _split_long(chunk_text, max_chars=max_chars):
-                chunk_id = _unique_id(path.stem, title, used)
-                chunks.append(_Chunk(id=chunk_id, text=part, source=path.name))
+    loaded: list[LoadedFile] = []
+    skipped: list[SkippedFile] = []
+    for path in sorted(candidate for candidate in directory.rglob("*") if candidate.is_file()):
+        source = path.relative_to(directory).as_posix()
+        if path.name.casefold() == FOLDER_README:
+            skipped.append(SkippedFile(source=source, reason=FOLDER_README_REASON))
+            continue
+        try:
+            documents = extract_documents(path)
+        except LoaderError as error:
+            skipped.append(SkippedFile(source=source, reason=str(error)))
+            logger.info("knowledge: skipping %s: %s", source, error)
+            continue
+        except Exception as error:
+            reason = f"{type(error).__name__}: {error}"
+            skipped.append(SkippedFile(source=source, reason=reason))
+            logger.info("knowledge: skipping %s: %s", source, reason)
+            continue
+        file_chunks = _chunks_for(path, documents, used=used, max_chars=max_chars)
+        chunks.extend(file_chunks)
+        loaded.append(LoadedFile(source=source, documents=len(documents), chunks=len(file_chunks)))
+    return chunks, LoadReport(loaded=tuple(loaded), skipped=tuple(skipped))
+
+
+def _chunks_for(
+    path: Path, documents: list[RawDocument], *, used: set[str], max_chars: int
+) -> list[_Chunk]:
+    """Split the documents of one file into sized chunks with stable unique ids."""
+    chunks: list[_Chunk] = []
+    for document in documents:
+        heading = document.title.strip()
+        text = f"{heading}\n\n{document.text}".strip() if heading else document.text.strip()
+        for part in _split_long(text, max_chars=max_chars):
+            chunks.append(
+                _Chunk(
+                    id=_unique_id(path.stem, heading, used),
+                    text=part,
+                    source=document.source,
+                )
+            )
     return chunks
-
-
-def _sections(text: str) -> list[tuple[str, str]]:
-    """Split markdown into ``(heading title, section body)`` pairs."""
-    matches = list(_HEADING.finditer(text))
-    if not matches:
-        body = text.strip()
-        return [("", body)] if body else []
-    sections: list[tuple[str, str]] = []
-    for index, match in enumerate(matches):
-        start = match.end()
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
-        if body:
-            sections.append((match.group("title").strip(), body))
-    return sections
 
 
 def _split_long(text: str, *, max_chars: int) -> list[str]:
@@ -316,4 +415,15 @@ def _cosine_dense(first: list[float], second: list[float]) -> float:
     return dot / (first_norm * second_norm)
 
 
-__all__ = ["EMBEDDING_MODEL", "KNOWLEDGE_SUBDIR", "STOPWORDS", "InMemoryKnowledgeBase"]
+__all__ = [
+    "DEFAULT_MAX_CHARS",
+    "EMBEDDING_MODEL",
+    "KNOWLEDGE_SUBDIR",
+    "STOPWORDS",
+    "SUPPORTED_EXTENSIONS",
+    "InMemoryKnowledgeBase",
+    "LoadReport",
+    "LoadedFile",
+    "SkippedFile",
+    "load_documents_dir",
+]

@@ -23,7 +23,7 @@ What ships, and what it is for:
 | CRM | `memory` (dictionary), `chatwoot` (contacts as CRM), `hubspot` | `CRM_ADAPTER=memory\|chatwoot\|hubspot` | none / Chatwoot / `HUBSPOT_API_TOKEN` |
 | ERP | `memory` (demo catalogue), `rest` (config-driven) | `ERP_ADAPTER=memory\|rest` | none / `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` |
 | Calendar | `memory` (30-minute grid), `google` | `CALENDAR_ADAPTER=memory\|google` | none / `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` |
-| KnowledgeBase | `inmemory` (markdown) | `KB_ADAPTER=memory` | none (embeddings only when `LLM_API_KEY` is set) |
+| KnowledgeBase | `inmemory` (markdown, text, PDF, Word, Excel, CSV, JSON) | `KB_ADAPTER=memory` | none (embeddings only when `LLM_API_KEY` is set) |
 
 `STORE_ADAPTER=memory|postgres` also selects the `AuditLog`, `ApprovalStore` and
 `Scheduler` implementations: with `postgres` all four share one `PostgresDatabase`
@@ -109,18 +109,54 @@ to the adapter; `MemoryCalendar` and `GoogleCalendar` both accept it.
 
 ## Knowledge base
 
-`config/knowledge/*.md` is the corpus. `InMemoryKnowledgeBase` loads every markdown file,
-splits each document into one chunk per heading (max 1 200 characters), and answers
-`search(query, k)`:
+`InMemoryKnowledgeBase` (`adapters/kb/inmemory.py`) reads every supported file under
+`config/knowledge/`, recursively, through `adapters/kb/loaders.py`:
 
-- with `LLM_API_KEY` set, chunks are embedded with `text-embedding-3-small` and matched
-  by cosine similarity;
-- without it, a deterministic TF-IDF cosine over accent-folded tokens is used, so demos
-  and tests work offline.
+| Extension | One document per | Notes |
+|---|---|---|
+| `.md` | heading | the original markdown behaviour |
+| `.txt` | paragraph (blank line) | hard-wrapped above 1 200 characters |
+| `.pdf` | page | title from the first line or the file name; a page without text (scanned) warns and is skipped |
+| `.docx` | Heading 1/2/3 section | tables become Markdown tables |
+| `.xlsx`, `.xlsm` | sheet | read-only and `data_only`, first row is the header |
+| `.csv`, `.tsv` | file | delimiter sniffed, UTF-8 with a Latin-1 fallback |
+| `.json` | object | a list yields one document per object, a dict yields one |
+| `.jsonl` | line | one document per JSON line |
 
-Add a document by dropping a `.md` file into `config/knowledge/`; the shipped example
-covers financing, warranty/registration and service/parts (Spanish, because it is
-business content).
+**Row-to-text rule** (`.xlsx`, `.xlsm`, `.csv`, `.tsv`): the first row is the header and every
+following row becomes one line `column: value; column: value`. Numbers keep the exact text of
+the file — `1999.99` stays `1999.99`, it is never rounded — empty cells are dropped, and nested
+JSON keys are flattened with dots (`detalle.cuotas.0: 12`).
+
+**Size limits:** chunks never exceed 1 200 characters, and at most 500 rows are read per sheet
+or delimited file; the rest is dropped with a warning so one big export cannot flood the index.
+
+`search(query, k)` is unchanged: with `LLM_API_KEY` set, chunks are embedded with
+`text-embedding-3-small` and matched by cosine similarity; without it, a deterministic TF-IDF
+cosine over accent-folded tokens is used, so demos and tests work offline.
+
+A corrupt or unsupported file never breaks the corpus: the loader raises `LoaderError`, the
+adapter logs one line, records the file in `load_report()` with the reason and keeps going. A
+`README.md` inside the folder is not indexed (it documents the folder, it is not business
+knowledge).
+
+```bash
+uv run python -m agent_kit.adapters.kb config/knowledge
+```
+
+prints the load report — every file that was read with its document and chunk counts, every
+file that was skipped with the reason — so the owner (or the guided setup skill) can confirm
+what the agent will find. The worker logs the same skip lines at startup (one `logging.info`
+per skipped file).
+
+The shipped example covers financing, warranty/registration and service/parts (Spanish, because
+it is business content).
+
+**Recommendation:** documents belong in the knowledge base (what a policy says, how a procedure
+works, what is included in a service); live numbers belong to the ERP. Prices, stock and order
+status change every day and the agent must read them from `ports.erp`, not from a copy. When the
+business has no ERP yet, a `precios.csv` in this folder is a valid stopgap: it keeps the exact
+price text, and switching to `ERP_ADAPTER=rest` later needs no change to the documents.
 
 ## External MCP servers
 
