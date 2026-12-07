@@ -77,6 +77,10 @@ class Trace:
             self.ports,
             decider=self.decider,
             qualifier=Qualifier(),
+            # The shipped NEGOCIO.md example answers only outside business hours
+            # (America/Argentina/Buenos_Aires); pin the clock to a Tuesday 23:00 ART
+            # so the trace never depends on the wall clock.
+            clock=lambda: datetime(2026, 1, 20, 2, 0, tzinfo=UTC),
         )
 
     async def say(

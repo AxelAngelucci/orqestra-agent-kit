@@ -179,14 +179,18 @@ class Content:
     skills: SkillLibrary
 
 
-def load_business_profile(path: str | Path) -> BusinessProfile:
+def load_business_profile(path: str | Path, *, default_timezone: str = "UTC") -> BusinessProfile:
     """Load ``NEGOCIO.md`` into a :class:`BusinessProfile`.
+
+    ``default_timezone`` is the deployment zone, used when the file has no
+    ``timezone`` key.
 
     Raises:
         FileNotFoundError: when the file does not exist.
-        ValueError: when its YAML front matter is malformed.
+        ValueError: when its YAML front matter or its schedule is malformed.
     """
-    return BusinessProfile.from_markdown(Path(path).read_text(encoding="utf-8"))
+    text = Path(path).read_text(encoding="utf-8")
+    return BusinessProfile.from_markdown(text, default_timezone=default_timezone)
 
 
 def load_content(settings: Settings) -> Content:
@@ -200,7 +204,7 @@ def load_content(settings: Settings) -> Content:
     if not business_path.is_file():
         raise FileNotFoundError(f"missing business file: {business_path}")
     return Content(
-        business=load_business_profile(business_path),
+        business=load_business_profile(business_path, default_timezone=settings.business_timezone),
         skills=SkillLibrary.from_directory(base / "skills"),
     )
 

@@ -133,6 +133,40 @@ Approvals survive restarts when `STORE_ADAPTER=postgres` (`PostgresApprovalStore
 `memory` they live for the lifetime of the process, which is enough for a local demo but
 not for a deployment where a human may take minutes to answer.
 
+## Availability schedule
+
+Before a batch reaches the graph, `AgentService.handle_batch` asks
+`agent/schedule.py::decide` whether the agent may answer right now. The authority is the
+business file, not a code constant:
+
+| `config/NEGOCIO.md` key | Values | Meaning |
+|---|---|---|
+| `agent_availability` | `always` (default), `outside_business_hours`, `business_hours` | Which side of the `hours` window the agent covers |
+| `hours` | `{day or day range: time range or cerrado}` | The team's opening hours, e.g. `lunes a viernes: "09:00 a 18:00"`, `sábados: "09:00-13:00"`, `domingos: "cerrado"` |
+| `team_hours_behavior` | `handoff` (default), `silent` | What a message that arrives while the agent is off does |
+| `away_message` | text | The reply the customer gets on a `handoff` |
+| `timezone` | IANA name (default: `BUSINESS_TIMEZONE`, itself defaulting to `UTC`) | The zone `hours` is written in |
+
+`hours` is parsed by `domain/business.py::parse_business_hours`, which accepts Spanish day
+names and abbreviations (`lunes a viernes`, `lun-vie`, `mié`, `sábados`), the time ranges
+`09:00 a 18:00` and `09:00-18:00`, and `cerrado`; anything else raises a `ValueError` that
+names the offending entry. A profile that schedules the agent is rejected at load time when
+its `hours` is missing, empty or unparsable, so a typo cannot silently turn the agent off.
+
+`decide(business, now, clock=...)` returns `ScheduleDecision(action, reason)`:
+
+| Situation | `action` | Effect in `handle_batch` |
+|---|---|---|
+| `always`, or the agent window is open | `answer` | The six-node graph runs as usual |
+| Team on duty, `team_hours_behavior: handoff` | `handoff` | The graph is skipped, `away_message` (when set) is sent through the store as the reply, and the shared `_hand_off` runs: store and inbox `OPEN`, private note `llegó en horario de atención` plus the hours, labels `handoff` + `horario-equipo`, human notification, `handoff` event. The CRM stage is left alone: nobody qualified the lead |
+| Team on duty, `team_hours_behavior: silent` | `silent` | No reply and no handoff. The inbound stays in the transcript, the conversation stays `PENDING`, and the audit trail gets a `decision` event (`{"skipped": true, "what": "team_hours", ...}`) plus a `message` event (`{"skipped": "team_hours", "count": N, ...}`) so the team sees the batch in the inbox timeline |
+
+Scheduled work follows the same decision: `handle_job` reschedules the job to the next
+opening of the agent window (`ports.scheduler.schedule`) and records
+`{"skipped": true, "what": "follow_up"|"reminder", "rescheduled_for": ...}` instead of
+sending a follow-up or a reminder while the agent is off. The clock is injectable
+(`AgentService(clock=...)`), which is what the tests use to pin an instant.
+
 ## What is not a permission
 
 The permission file governs **tool calls**. It does not govern reading the knowledge

@@ -4,6 +4,10 @@ hours:
   lunes a viernes: "09:00 a 18:00"
   sabados: "09:00 a 13:00"
   domingos: "cerrado"
+agent_availability: outside_business_hours
+team_hours_behavior: handoff
+away_message: "Ahora te atiende una persona del equipo; apenas esté libre sigue con vos."
+timezone: America/Argentina/Buenos_Aires
 services:
   - venta de autos y camionetas usadas con garantía
   - test drive con turno previo
@@ -39,6 +43,25 @@ verdad del negocio: si algo no está acá, el agente no lo promete.
 - Lunes a viernes: 09:00 a 18:00.
 - Sábados: 09:00 a 13:00.
 - Domingos: cerrado (el agente puede dejar agendado un turno y confirmarlo el lunes).
+
+## Horario del agente
+
+El equipo atiende en el horario de arriba; el agente atiende **solo cuando el equipo no
+está**: de noche, los domingos y los sábados a la tarde. Por eso el archivo declara
+`agent_availability: outside_business_hours` y el horario está escrito en la zona horaria
+de la concesionaria (`timezone: America/Argentina/Buenos_Aires`).
+
+Cuando un cliente escribe en horario de atención, el agente no improvisa: le responde el
+`away_message` ("Ahora te atiende una persona del equipo…") y la conversación pasa a la
+bandeja del equipo con la etiqueta `horario-equipo`, una nota privada que dice que llegó en
+horario de atención y un aviso. Los seguimientos y recordatorios que vencen en horario de
+atención no se envían: esperan a que el equipo cierre y se mandan ahí.
+
+Si en cambio preferís que el agente conteste siempre, poné `agent_availability: always`.
+Si querés lo contrario —que conteste solo en horario de atención y el resto quede para el
+equipo— usá `agent_availability: business_hours`. Con `team_hours_behavior: silent` el
+agente no contesta ni deriva: la conversación queda pendiente para el equipo y la auditoría
+guarda el mensaje marcado, sin inventar respuestas.
 
 ## Servicios
 

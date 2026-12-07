@@ -12,6 +12,10 @@ Rewrite the YAML front matter and the markdown body with the answers. Keep the u
 | --- | --- |
 | ¿Cómo se llama el negocio y qué vende o hace? | `name`, first paragraph of the body |
 | ¿En qué horarios atienden, día por día? | `hours` |
+| ¿En qué horario atiende el equipo y en qué horario debe responder el agente? | `agent_availability` (`always` si responde siempre, `outside_business_hours` si cubre lo que el equipo no atiende, `business_hours` si solo responde en horario de atención) |
+| Mientras el agente no atiende, ¿qué pasa con el mensaje que entra? | `team_hours_behavior` (`handoff` = contesta `away_message` y la conversación pasa al equipo; `silent` = no contesta y queda pendiente para el equipo) |
+| ¿Qué le decimos al cliente cuando lo atiende una persona? | `away_message` |
+| ¿En qué ciudad o zona horaria está el negocio? | `timezone` (nombre IANA, por ejemplo `America/Argentina/Buenos_Aires`) o `BUSINESS_TIMEZONE` in `.env` when `NEGOCIO.md` has no `timezone` |
 | ¿Qué servicios o productos ofrece? (lista corta) | `services` |
 | ¿Qué reglas debe respetar siempre? (anticipos, reservas, garantías, devoluciones) | `policies` |
 | ¿Cómo debe hablar el agente? (formal o cercano, corto o detallado, tutea o vosea) | `tone` |

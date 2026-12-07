@@ -216,3 +216,17 @@ class TestSettingsCache:
         get_settings.cache_clear()
 
         assert get_settings() is not first
+
+
+class TestBusinessTimezone:
+    def test_defaults_to_utc(self) -> None:
+        assert Settings(_env_file=None).business_timezone == "UTC"
+
+    def test_an_iana_name_is_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("BUSINESS_TIMEZONE", "America/Argentina/Buenos_Aires")
+
+        assert Settings(_env_file=None).business_timezone == "America/Argentina/Buenos_Aires"
+
+    def test_an_unknown_zone_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="business_timezone"):
+            Settings(_env_file=None, business_timezone="Marte/Olympus")

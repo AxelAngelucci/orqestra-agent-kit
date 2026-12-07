@@ -134,9 +134,17 @@ Two status values matter to the agent (`domain/channel.py::InboxStatus`):
 3. **Dequeue** — `Worker.run_once` calls `queue.dequeue_batch()`; each conversation is
    claimed, so two workers never take the same conversation.
 4. **Human gate** — `Worker._handle_batch` skips and acks when the stored status is `OPEN`.
-5. **Agent run** — `AgentService.handle_batch(ref, messages)`: `store.upsert`, one
-   `message` audit event per inbound message, `store.append_history`, then
+5. **Agent run** — `AgentService.handle_batch(ref, messages)`: the availability schedule
+   (`agent/schedule.py::decide`, step 5a below), then `store.upsert`, one `message` audit
+   event per inbound message, `store.append_history`, then
    `graph.ainvoke(initial_state, {"configurable": {"thread_id": ref.key}})`.
+5a. **Availability gate** — `decide` reads `agent_availability` from `NEGOCIO.md` (default
+   `always`) and, when the agent is scheduled, `BusinessHours.is_within(now)` converted to the
+   profile `timezone`. `answer` continues to the graph; `handoff` sends `away_message` and runs
+   `_hold_for_the_team` → the shared `_hand_off` with the `horario-equipo` label; `silent`
+   records the batch and leaves the conversation `PENDING`. The same check runs before a
+   scheduled job is sent, and reschedules it for the next agent window instead. Details and
+   audit fields: [permissions.md](permissions.md#availability-schedule).
 6. **Graph** — `contexto` reloads history + contact + qualification + skills, `decidir`
    returns a `Decision` (audited as a `decision` event), `herramienta` runs the tool
    through the hooks (audited as a `tool_call` event), `verificar` checks the result

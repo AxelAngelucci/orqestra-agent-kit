@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, time
+
 import pytest
 
 from agent_kit.domain import BusinessProfile
+from agent_kit.domain.business import AgentAvailability, TeamHoursBehavior
 
 FRONT_MATTER_DOC = """---
 name: Concesionaria Demo
@@ -133,3 +136,114 @@ def test_profile_is_frozen() -> None:
 
     with pytest.raises(AttributeError):
         profile.name = "other"  # type: ignore[misc]
+
+
+SCHEDULE_DOC = """---
+name: Concesionaria Demo
+agent_availability: outside_business_hours
+team_hours_behavior: handoff
+away_message: "Ahora te atiende una persona del equipo."
+timezone: America/Argentina/Buenos_Aires
+hours:
+  lunes a viernes: "09:00 a 18:00"
+  sábados: "09:00-13:00"
+  domingos: "cerrado"
+---
+
+Body.
+"""
+
+
+def test_schedule_keys_are_parsed_into_typed_fields() -> None:
+    profile = BusinessProfile.from_markdown(SCHEDULE_DOC)
+
+    assert profile.agent_availability is AgentAvailability.OUTSIDE_BUSINESS_HOURS
+    assert profile.team_hours_behavior is TeamHoursBehavior.HANDOFF
+    assert profile.away_message == "Ahora te atiende una persona del equipo."
+    assert profile.timezone == "America/Argentina/Buenos_Aires"
+    assert profile.extra == {}
+
+
+def test_schedule_keys_default_to_always_in_utc() -> None:
+    profile = BusinessProfile.from_markdown(FRONT_MATTER_DOC)
+
+    assert profile.agent_availability is AgentAvailability.ALWAYS
+    assert profile.team_hours_behavior is TeamHoursBehavior.HANDOFF
+    assert profile.away_message == ""
+    assert profile.timezone == "UTC"
+
+
+def test_the_settings_timezone_is_the_fallback() -> None:
+    profile = BusinessProfile.from_markdown(FRONT_MATTER_DOC, default_timezone="Europe/Madrid")
+
+    assert profile.timezone == "Europe/Madrid"
+
+
+def test_unknown_availability_is_rejected() -> None:
+    text = "---\nname: Demo\nagent_availability: sometimes\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="agent_availability"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_unknown_team_hours_behavior_is_rejected() -> None:
+    text = "---\nname: Demo\nteam_hours_behavior: ignore\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="team_hours_behavior"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_unknown_timezone_is_rejected() -> None:
+    text = "---\nname: Demo\ntimezone: Marte/Olympus\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="Marte/Olympus"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_a_scheduled_profile_needs_parseable_hours() -> None:
+    text = """---
+name: Demo
+agent_availability: outside_business_hours
+hours:
+  monday: "09:00-18:00"
+---
+Body
+"""
+
+    with pytest.raises(ValueError) as excinfo:
+        BusinessProfile.from_markdown(text)
+
+    assert "monday" in str(excinfo.value)
+
+
+def test_a_scheduled_profile_needs_hours_at_all() -> None:
+    text = "---\nname: Demo\nagent_availability: outside_business_hours\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="hours"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_an_always_profile_never_parses_the_hours() -> None:
+    text = """---
+name: Demo
+hours:
+  weekdays: "9 to 6"
+---
+Body
+"""
+
+    profile = BusinessProfile.from_markdown(text)
+
+    assert profile.agent_availability is AgentAvailability.ALWAYS
+    assert profile.hours == {"weekdays": "9 to 6"}
+
+
+def test_business_hours_are_parsed_with_the_profile_timezone() -> None:
+    profile = BusinessProfile.from_markdown(SCHEDULE_DOC)
+
+    hours = profile.business_hours()
+
+    assert hours.timezone == "America/Argentina/Buenos_Aires"
+    assert hours.windows[0] == (time(9, 0), time(18, 0))
+    # 13:00 UTC is 10:00 in Buenos Aires: inside the window.
+    assert hours.is_within(datetime(2026, 1, 15, 13, 0, tzinfo=UTC)) is True

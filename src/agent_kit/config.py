@@ -13,8 +13,9 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
-from pydantic import BeforeValidator, Field, SecretStr, model_validator
+from pydantic import BeforeValidator, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -180,6 +181,8 @@ class Settings(BaseSettings):
 
     # --- Business content and follow-ups -----------------------------------
     business_config_dir: str = "config"
+    #: IANA zone used by ``NEGOCIO.md`` when the file declares no ``timezone``.
+    business_timezone: str = "UTC"
     follow_up_schedule_hours: list[int] = Field(default_factory=lambda: [24, 72, 168])
 
     # --- External MCP servers ---------------------------------------------
@@ -190,6 +193,16 @@ class Settings(BaseSettings):
 
     # --- Admin API ---------------------------------------------------------
     admin_api_token: OptionalSecret = None
+
+    @field_validator("business_timezone")
+    @classmethod
+    def _check_business_timezone(cls, value: str) -> str:
+        """Reject a zone ``zoneinfo`` cannot resolve, so the schedule never guesses."""
+        try:
+            ZoneInfo(value)
+        except (KeyError, ValueError) as exc:
+            raise ValueError(f"business_timezone is not a valid IANA time zone: {value!r}") from exc
+        return value
 
     @model_validator(mode="after")
     def _check_selected_adapters_are_configured(self) -> Settings:

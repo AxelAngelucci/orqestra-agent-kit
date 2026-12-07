@@ -43,6 +43,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 - [Canales](#canales)
 - [Integraciones](#integraciones)
 - [Permisos y aprobaciones](#permisos-y-aprobaciones)
+- [Horarios del agente](#horarios-del-agente)
 - [Logs y auditoría](#logs-y-auditoría)
 - [Desplegar con Docker](#desplegar-con-docker)
 - [Documentación](#documentación)
@@ -171,7 +172,7 @@ Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente 
 | MCP | `MCP_SERVERS` | lista JSON de servidores externos |
 | Persistencia y cola | `POSTGRES_DSN`, `REDIS_URL`, `QUEUE_DEBOUNCE_SECONDS`, `QUEUE_BATCH_SIZE` | store y cola reales, y cómo se agrupan las ráfagas |
 | Observabilidad | `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY` | trazas opcionales (apagadas por defecto) |
-| Contenido del negocio | `BUSINESS_CONFIG_DIR`, `FOLLOW_UP_SCHEDULE_HOURS` | dónde viven `NEGOCIO.md`, las skills y la base de conocimiento; cada cuánto se hace el seguimiento |
+| Contenido del negocio | `BUSINESS_CONFIG_DIR`, `BUSINESS_TIMEZONE`, `FOLLOW_UP_SCHEDULE_HOURS` | dónde viven `NEGOCIO.md`, las skills y la base de conocimiento; la zona horaria del negocio; cada cuánto se hace el seguimiento |
 | Admin | `ADMIN_API_TOKEN` | sin token, `/admin/*` responde 404 |
 | compose | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `API_PORT` | bootstrap del docker compose |
 
@@ -269,6 +270,41 @@ blocked:                    # nunca, aunque otro patrón las permita
 - Las aprobaciones se deciden por API: `POST /admin/approvals/{approval_id}/decide`.
 
 Esquema completo, hooks PRE/POST y casos de error: [docs/permissions.md](docs/permissions.md).
+
+## Horarios del agente
+
+El negocio decide en `config/NEGOCIO.md` si el agente contesta siempre, solo en horario de
+atención o solo **fuera** del horario de atención (el caso típico: el equipo atiende de día y el
+bot cubre la noche y los fines de semana):
+
+```yaml
+hours:
+  lunes a viernes: "09:00 a 18:00"
+  sábados: "09:00-13:00"
+  domingos: "cerrado"
+agent_availability: outside_business_hours   # always | outside_business_hours | business_hours
+team_hours_behavior: handoff                # handoff | silent
+away_message: "Ahora te atiende una persona del equipo."
+timezone: America/Argentina/Buenos_Aires
+```
+
+- **`agent_availability`**: `always` (por defecto) contesta siempre; `outside_business_hours`
+  deja el horario de `hours` para el equipo y cubre el resto; `business_hours` es al revés.
+- **`hours`**: se escribe como lo dice el negocio —días o rangos (`lunes a viernes`, `lun-vie`,
+  `mié`, `sábados`), rangos de hora (`09:00 a 18:00` o `09:00-18:00`) y `cerrado`—. Si algo no
+  se entiende, el arranque falla nombrando la entrada exacta en vez de adivinar.
+- **`team_hours_behavior`**: con `handoff`, un mensaje que llega mientras el agente no atiende
+  recibe el `away_message` y la conversación pasa al equipo (bandeja `open`, nota privada
+  "llegó en horario de atención", etiqueta `horario-equipo`, aviso). Con `silent` no se
+  responde nada: la conversación queda pendiente para el equipo y el lote queda marcado en la
+  auditoría.
+- **`timezone`**: nombre IANA del horario; si el archivo no lo declara se usa
+  `BUSINESS_TIMEZONE` (por defecto `UTC`).
+- **Seguimientos y recordatorios**: si vencen mientras el agente está apagado, no se mandan: se
+  reprograman para la próxima apertura de la ventana del agente.
+
+El detalle de cada modo, los eventos de auditoría y las decisiones de diseño:
+[docs/permissions.md](docs/permissions.md#availability-schedule).
 
 ## Logs y auditoría
 

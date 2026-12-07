@@ -8,7 +8,7 @@ the reply and to audit the run.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +30,7 @@ from agent_kit.agent.decider import (
 from agent_kit.agent.graph import NodeResult, build_graph, checkpointer_for
 from agent_kit.agent.hooks import Hooks
 from agent_kit.agent.permissions import PermissionPolicy
+from agent_kit.agent.schedule import ScheduleDecision, decide, next_agent_window, utc_now
 from agent_kit.agent.skills import Content, SkillLibrary, load_content
 from agent_kit.agent.state import Estado
 from agent_kit.agent.tools import ToolContext, ToolRegistry, build_tool_registry
@@ -38,6 +39,7 @@ from agent_kit.domain import (
     Approval,
     ApprovalStatus,
     AuditEvent,
+    AuditEventType,
     BusinessProfile,
     Contact,
     ConversationRef,
@@ -52,6 +54,7 @@ from agent_kit.domain import (
     ToolCallRecord,
     ToolStatus,
 )
+from agent_kit.domain.business import BusinessHours
 from agent_kit.observability.events import (
     approval_event,
     decision_event,
@@ -100,6 +103,7 @@ class AgentService:
         erp_consultant: ERPConsultant,
         follow_up: FollowUpBuilder,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.settings = settings
         self.ports = ports
@@ -115,6 +119,8 @@ class AgentService:
         self.appointment_scheduler = appointment_scheduler
         self.erp_consultant = erp_consultant
         self.follow_up = follow_up
+        #: The availability schedule reads the time from here (tests inject one).
+        self._clock: Callable[[], datetime] = clock or utc_now
         self.recorder = AuditRecorder(ports.audit)
         self.hooks = Hooks(tools=tools, policy=policy)
         self.graph = build_graph(self, checkpointer=checkpointer or checkpointer_for(settings))
@@ -130,15 +136,27 @@ class AgentService:
         conversation: ConversationRef,
         messages: Sequence[InboundMessage],
     ) -> HandleResult:
-        """Process one debounced batch of inbound messages for ``conversation``."""
+        """Process one debounced batch of inbound messages for ``conversation``.
+
+        The availability schedule runs first: while the team is on duty the graph is
+        skipped, and the batch either goes to the team (``handoff``) or is only
+        recorded (``silent``).
+        """
         recorder = self.recorder.child()
         token = use_recorder(recorder)
         try:
+            now = self._clock()
+            decision = decide(self.business, now)
             await self.ports.store.upsert(conversation)
             for message in messages:
                 await recorder.record(message_event(conversation, message, direction="in"))
             if messages:
                 await self.ports.store.append_history(conversation, list(messages))
+
+            if decision.action != "answer":
+                return await self._hold_for_the_team(
+                    conversation, messages, decision, now, recorder
+                )
 
             stored = await self.ports.store.get(conversation)
             history: list[Message] = list(stored.history) if stored is not None else list(messages)
@@ -151,12 +169,20 @@ class AgentService:
             reset_recorder(token)
 
     async def handle_job(self, job: ScheduledJob) -> HandleResult:
-        """Run one scheduled follow-up or reminder."""
+        """Run one scheduled follow-up or reminder.
+
+        A job that comes due while the agent is off is not sent: it is scheduled
+        again for the next opening of the agent window.
+        """
         recorder = self.recorder.child()
         token = use_recorder(recorder)
         try:
             conversation = job.conversation
             stored = await self.ports.store.upsert(conversation)
+            now = self._clock()
+            decision = decide(self.business, now)
+            if decision.action != "answer":
+                return await self._defer_job(job, stored.status, decision, now, recorder)
             if job.kind is JobKind.FOLLOW_UP:
                 scheduled_at = _scheduled_at(job)
                 if _customer_replied_after(stored.history, scheduled_at):
@@ -411,6 +437,106 @@ class AgentService:
         await self._record_handoff_in_crm(state, note)
         await current_recorder().record(handoff_event(conversation, summary))
 
+    async def _hold_for_the_team(
+        self,
+        conversation: ConversationRef,
+        messages: Sequence[InboundMessage],
+        decision: ScheduleDecision,
+        now: datetime,
+        recorder: AuditRecorder,
+    ) -> HandleResult:
+        """Apply a non-answer schedule decision to one inbound batch.
+
+        ``handoff`` sends the business ``away_message`` (when set) and runs the shared
+        handoff effects with the ``horario-equipo`` label; ``silent`` records the batch
+        and leaves the conversation pending for the team. The graph never runs.
+        """
+        hours = self.business.business_hours()
+        note = _availability_note(hours, now)
+        await recorder.record(
+            skip_event(
+                conversation,
+                what="team_hours",
+                reason=decision.reason,
+                mode=decision.action,
+                count=len(messages),
+            )
+        )
+
+        if decision.action == "silent":
+            await recorder.record(
+                AuditEvent(
+                    id=uuid4().hex,
+                    conversation=conversation,
+                    type=AuditEventType.MESSAGE,
+                    data={
+                        "skipped": "team_hours",
+                        "mode": "silent",
+                        "count": len(messages),
+                        "reason": decision.reason,
+                        "hours": hours.describe(),
+                    },
+                )
+            )
+            await self.ports.store.set_status(conversation, InboxStatus.PENDING)
+            return HandleResult(events=list(recorder.events), status=InboxStatus.PENDING)
+
+        reply: OutboundMessage | None = None
+        away = self.business.away_message.strip()
+        if away:
+            reply = OutboundMessage(conversation=conversation, text=away)
+            await self.ports.store.append_history(conversation, [reply])
+            await recorder.record(message_event(conversation, reply, direction="out"))
+        summary = self._availability_handoff(conversation, messages, note)
+        await self._hand_off(
+            _initial_state(conversation, []), summary, summary.labels, "horario del equipo"
+        )
+        return HandleResult(
+            reply=reply,
+            handoff=summary,
+            events=list(recorder.events),
+            status=InboxStatus.OPEN,
+        )
+
+    async def _defer_job(
+        self,
+        job: ScheduledJob,
+        status: InboxStatus,
+        decision: ScheduleDecision,
+        now: datetime,
+        recorder: AuditRecorder,
+    ) -> HandleResult:
+        """Send no job while the agent is off: schedule it for the next agent window."""
+        target = next_agent_window(self.business, now)
+        await self.ports.scheduler.schedule(target, replace(job, due=target))
+        await recorder.record(
+            skip_event(
+                job.conversation,
+                what=job.kind.value,
+                reason=decision.reason,
+                job_id=job.id,
+                rescheduled_for=target.isoformat(),
+            )
+        )
+        return HandleResult(events=list(recorder.events), status=status)
+
+    def _availability_handoff(
+        self,
+        conversation: ConversationRef,
+        messages: Sequence[InboundMessage],
+        note: str,
+    ) -> HandoffSummary:
+        """Summarise a batch that arrived while the team was on duty."""
+        return HandoffSummary(
+            who=conversation.customer_id,
+            wants=messages[-1].text if messages else "",
+            stage_and_score="sin calificar",
+            offered=[],
+            requested=[note],
+            suggested_next_step=str(self.business.extra.get("handoff_next_step") or ""),
+            labels=["handoff", "horario-equipo"],
+        )
+
     # --- helpers ----------------------------------------------------------
 
     def _verify_result(self, tool: str, result: Any) -> dict[str, Any]:
@@ -551,6 +677,14 @@ def _handoff_command(record: ToolCallRecord, summary: HandoffSummary) -> Command
     )
 
 
+def _availability_note(hours: BusinessHours, now: datetime) -> str:
+    """The line the team reads about a batch that arrived while the agent was off."""
+    window = hours.describe()
+    if hours.is_within(now):
+        return f"llegó en horario de atención · {window}"
+    return f"llegó fuera del horario de atención del agente · {window}"
+
+
 def _handoff_note(summary: HandoffSummary, reason: str = "") -> str:
     lines = [f"{summary.who} | {summary.stage_and_score}", f"Wants: {summary.wants}"]
     if summary.requested:
@@ -610,6 +744,7 @@ def build_agent_service(
     registry: ToolRegistry | None = None,
     mcp_tools: Mapping[str, Sequence[BaseTool]] | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> AgentService:
     """Wire the service from settings and ports.
 
@@ -649,6 +784,7 @@ def build_agent_service(
             ports.scheduler, skills, schedule_hours=settings.follow_up_schedule_hours
         ),
         checkpointer=checkpointer,
+        clock=clock,
     )
 
 

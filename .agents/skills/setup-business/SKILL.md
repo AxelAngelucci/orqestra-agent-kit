@@ -3,7 +3,7 @@ name: setup-business
 description: "Trigger: set up, configure, inicializar, configurar, empezar, onboarding, first run, \"no sé de tecnología\", non-technical user opens this project. Guide a non-technical business owner through configuring agent-kit step by step, collecting the company's data in plain language and writing it into config/NEGOCIO.md, .env and the adapter settings."
 metadata:
   author: gentleman-programming
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Setup interview for agent-kit
@@ -25,17 +25,18 @@ get the agent working for their business, especially when they are not a develop
 
 1. **Welcome.** Say in five lines what the project does: an AI agent that answers the business's WhatsApp, email and SMS, qualifies leads, books appointments, updates the CRM, consults the ERP, and hands conversations to a person through an inbox such as Chatwoot, logging every step.
 2. **Prepare the files.** Run `make install` and `make env` (creates `.env` from `config/env.example`). Confirm both succeeded.
-3. **Business profile** (`config/NEGOCIO.md`): ask the Section A questions of the questionnaire and rewrite the front matter and the body with the user's answers. Keep the file in the user's language.
-4. **Documents and knowledge base** (`config/knowledge/`): ask "¿tenés documentos con garantías, trámites, políticas, precios o preguntas frecuentes?" and list the accepted formats (PDF, Word, Excel, CSV/TSV, TXT, Markdown, JSON). Offer three options and let the user choose: **(a) arrastrar los archivos a este chat**: when the agent runtime supports attachments, tell the user they can drop the files right here; save every received file into `config/knowledge/` under its original name (never into another folder) and say which ones arrived; **(b) copiarlos a la carpeta**: give the absolute path of `config/knowledge/`; **(c) dictar el contenido**: the user dictates or pastes the text and you write it as a Markdown file with clear headings. Never invent document content. After adding files run `uv run python -m agent_kit.adapters.kb config/knowledge` and show the load report in plain words (what was loaded, what was skipped and why, e.g. a scanned PDF without text). If the user has a price list, stock sheet or client list in CSV/Excel, explain that those work better as ERP/CRM data (Section C) and ask which they prefer.
-5. **Channels** (`.env`): which channels the business uses today (WhatsApp, email, SMS) and, for WhatsApp, whether they have Chatwoot (recommended for teams) or a Meta business account. Fill Section B; enable only the channels with real credentials. Leave the rest disabled.
-6. **Business systems** (`.env`): CRM, ERP, calendar and knowledge base. Explain that `memory` means "nothing to connect yet, it works with demo data" and that real integrations need their credentials. Fill Section C.
-7. **AI model and external tools** (`.env`): LLM provider and key (Section D). Ask whether they want to plug external MCP tool servers; default is none.
-8. **Human handoff and approvals** (`config/permissions.yaml`): explain in plain words what the agent does alone versus what waits for a person, and set the money threshold with the owner (Section E).
-9. **Run and verify.**
+3. **Business profile** (`config/NEGOCIO.md`): ask the first Section A questions of the questionnaire and rewrite the front matter and the body with the user's answers. Keep the file in the user's language.
+4. **Availability schedule** (`config/NEGOCIO.md` + `.env`): ask "¿en qué horario atiende el equipo y en qué horario tiene que responder el agente?" and write `hours`, `agent_availability`, `team_hours_behavior` and `away_message` in the front matter, plus `timezone` (or `BUSINESS_TIMEZONE`) with the business's real city. Explain the three modes in one line each: `always` (responde siempre), `outside_business_hours` (el equipo atiende en horario y el bot cubre el resto), `business_hours` (el bot solo responde en horario).
+5. **Documents and knowledge base** (`config/knowledge/`): ask "¿tenés documentos con garantías, trámites, políticas, precios o preguntas frecuentes?" and list the accepted formats (PDF, Word, Excel, CSV/TSV, TXT, Markdown, JSON). Offer three options and let the user choose: **(a) arrastrar los archivos a este chat**: when the agent runtime supports attachments, tell the user they can drop the files right here; save every received file into `config/knowledge/` under its original name (never into another folder) and say which ones arrived; **(b) copiarlos a la carpeta**: give the absolute path of `config/knowledge/`; **(c) dictar el contenido**: the user dictates or pastes the text and you write it as a Markdown file with clear headings. Never invent document content. After adding files run `uv run python -m agent_kit.adapters.kb config/knowledge` and show the load report in plain words (what was loaded, what was skipped and why, e.g. a scanned PDF without text). If the user has a price list, stock sheet or client list in CSV/Excel, explain that those work better as ERP/CRM data (Section C) and ask which they prefer.
+6. **Channels** (`.env`): which channels the business uses today (WhatsApp, email, SMS) and, for WhatsApp, whether they have Chatwoot (recommended for teams) or a Meta business account. Fill Section B; enable only the channels with real credentials. Leave the rest disabled.
+7. **Business systems** (`.env`): CRM, ERP, calendar and knowledge base. Explain that `memory` means "nothing to connect yet, it works with demo data" and that real integrations need their credentials. Fill Section C.
+8. **AI model and external tools** (`.env`): LLM provider and key (Section D). Ask whether they want to plug external MCP tool servers; default is none.
+9. **Human handoff and approvals** (`config/permissions.yaml`): explain in plain words what the agent does alone versus what waits for a person, and set the money threshold with the owner (Section E).
+10. **Run and verify.**
    - `make test` must pass.
    - Start the agent with `make run-worker` and the gateway with `make run-api`; open `http://localhost:8000/health` and show the user the JSON (adapter names and channels).
    - With Docker available, `make compose-up` and check the same URL.
-9. **Close.** Tell the user what is configured, what is left as demo data, and the three most common next steps (connect Chatwoot, connect the real CRM/ERP, send a test message).
+11. **Close.** Tell the user what is configured, what is left as demo data, and the three most common next steps (connect Chatwoot, connect the real CRM/ERP, send a test message).
 
 ## Decision gates
 
@@ -44,6 +45,7 @@ get the agent working for their business, especially when they are not a develop
 | User has no Chatwoot and no Meta account | Keep `CHATWOOT_ENABLED=false`, `WHATSAPP_META_ENABLED=false`; explain WhatsApp needs one of the two. |
 | User wants Chatwoot and Meta WhatsApp at once | Explain only one WhatsApp gateway per deployment is allowed; help them choose. |
 | User does not know what a CRM/ERP is | Say "the system where you keep your clients / your stock and invoices"; keep `memory` and move on. |
+| El equipo atiende en horario y quiere que el bot responda solo fuera de horario | Set `agent_availability: outside_business_hours` and choose `team_hours_behavior`: `handoff` (el cliente recibe `away_message` y la conversación va a la bandeja) or `silent` (no contesta nada; la conversación queda pendiente para el equipo). |
 | A secret is missing | Leave the variable commented, mark the feature as "pendiente" in the closing summary. |
 | A question maps to a variable that does not exist in `config/env.example` | Stop and report it: the skill is out of date with this version (see the sync test). |
 | A document is a scanned PDF or an image | Say the knowledge base reads text only; offer to transcribe it (the user dictates or pastes the text) and save it as Markdown. |
