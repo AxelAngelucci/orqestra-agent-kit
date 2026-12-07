@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>El bucle del agente · Agent Kit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #131209;
+    --accent: #4CC38A;
+    --accent-light: #6BD3A1;
+    --text: #F4F3EE;
+    --muted: #A3A29C;
+    --amber: #E8A33D;
+    --border: #2A2A20;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); }
+  body { width: 1600px; height: 1000px; overflow: hidden; }
+  svg { display: block; }
+  .sans { font-family: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  .mono { font-family: 'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace; }
+</style>
+</head>
+<body>
+<svg width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="bucle-title bucle-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="bucle-title">El bucle del agente: seis nodos, reintento y salida a persona</title>
+  <desc id="bucle-desc">El grafo de seis nodos: contexto, decidir, herramienta, verificar y responder giran alrededor de la memoria, con el reintento de verificar a decidir, la derivación a una persona desde decidir y el pedido de aprobación desde herramienta.</desc>
+  <defs>
+    <radialGradient id="bucle-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4CC38A" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#4CC38A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bucle-rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2A2A20" stop-opacity="0"/>
+      <stop offset="10%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="90%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#2A2A20" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="bucle-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#A3A29C"/>
+    </marker>
+    <marker id="bucle-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4CC38A"/>
+    </marker>
+    <marker id="bucle-arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#E8A33D"/>
+    </marker>
+    <marker id="bucle-arrow-retry" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#6BD3A1"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#131209"/>
+  <ellipse cx="800" cy="540" rx="760" ry="420" fill="url(#bucle-glow)"/>
+
+  <!-- header -->
+  <image href="../img/orqestra-wordmark.png" x="48" y="36" height="28" width="143" preserveAspectRatio="xMinYMin meet"/>
+  <text x="1552" y="56" class="mono" fill="#A3A29C" font-size="12" letter-spacing="0.20em" text-anchor="end">AGENT KIT · EL GRAFO DE SEIS NODOS</text>
+  <text x="48" y="126" class="sans" fill="#F4F3EE" font-size="40" font-weight="600" letter-spacing="-0.01em">El bucle del agente</text>
+  <text x="48" y="158" class="mono" fill="#A3A29C" font-size="14">Contexto, decisión, herramienta, verificación y respuesta. El reintento vuelve a decidir; la persona corta el turno.</text>
+
+  <!-- arrows first -->
+  <g fill="none" stroke-width="1.4">
+    <!-- contexto -> decidir (top lane, over persona) -->
+    <path d="M260,240 V200 H1300 V240" stroke="#4CC38A" marker-end="url(#bucle-arrow-accent)"/>
+    <!-- decidir -> herramienta -->
+    <path d="M1253,328 V480" stroke="#4CC38A" marker-end="url(#bucle-arrow-accent)"/>
+    <!-- herramienta -> verificar -->
+    <path d="M1253,568 V760" stroke="#4CC38A" marker-end="url(#bucle-arrow-accent)"/>
+    <!-- verificar -> responder -->
+    <path d="M1160,782 H400" stroke="#4CC38A" marker-end="url(#bucle-arrow-accent)"/>
+    <!-- retry: verificar -> decidir (lane derecha) -->
+    <path d="M1440,794 H1500 V300 H1440" stroke="#6BD3A1" stroke-dasharray="6,4" marker-end="url(#bucle-arrow-retry)"/>
+    <!-- responder -> contexto (mensaje nuevo) -->
+    <path d="M260,848 V900 H60 V236 H120" stroke="#A3A29C" stroke-dasharray="5,4" marker-end="url(#bucle-arrow)"/>
+    <!-- decidir -> persona (derivar) -->
+    <path d="M1160,300 H1080" stroke="#E8A33D" stroke-width="1.6" marker-end="url(#bucle-arrow-amber)"/>
+    <!-- herramienta -> persona (aprobación) -->
+    <path d="M1160,509 H1040 V388" stroke="#E8A33D" stroke-width="1.6" marker-end="url(#bucle-arrow-amber)"/>
+    <!-- spokes to memoria -->
+    <path d="M400,284 H540 V604 H640" stroke="#A3A29C" stroke-width="1" stroke-dasharray="4,4" marker-end="url(#bucle-arrow)"/>
+    <path d="M400,826 H560 V644 H640" stroke="#A3A29C" stroke-width="1" stroke-dasharray="4,4" marker-end="url(#bucle-arrow)"/>
+    <path d="M1348,568 V720 H1000 V620 H960" stroke="#A3A29C" stroke-width="1" stroke-dasharray="4,4" marker-end="url(#bucle-arrow)"/>
+  </g>
+
+  <!-- arrow labels -->
+  <g class="mono" font-size="11" letter-spacing="0.06em">
+    <rect x="718" y="176" width="144" height="16" rx="2" fill="#131209"/>
+    <text x="790" y="188" fill="#4CC38A" text-anchor="middle">ESTADO + PERFIL</text>
+
+    <text x="1266" y="396" fill="#4CC38A">USAR TOOL</text>
+    <text x="1266" y="672" fill="#4CC38A">RESULTADO</text>
+    <rect x="726" y="756" width="100" height="16" rx="2" fill="#131209"/>
+    <text x="776" y="768" fill="#4CC38A" text-anchor="middle">RESPUESTA</text>
+
+    <rect x="1382" y="604" width="106" height="16" rx="2" fill="#131209"/>
+    <text x="1435" y="616" fill="#6BD3A1" text-anchor="middle">REINTENTAR ≤ 4</text>
+
+    <rect x="122" y="866" width="130" height="16" rx="2" fill="#131209"/>
+    <text x="187" y="878" fill="#A3A29C" text-anchor="middle">MENSAJE NUEVO</text>
+
+    <rect x="1090" y="278" width="64" height="16" rx="2" fill="#131209"/>
+    <text x="1122" y="290" fill="#E8A33D" text-anchor="middle">DERIVAR</text>
+
+    <text x="1028" y="446" fill="#E8A33D" text-anchor="end">APROBACIÓN</text>
+
+    <text x="446" y="352" fill="#A3A29C">LEE</text>
+    <text x="450" y="700" fill="#A3A29C">ESCRIBE</text>
+  </g>
+
+  <!-- contexto -->
+  <rect x="120" y="240" width="280" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="140" y="274" class="sans" fill="#F4F3EE" font-size="16" font-weight="600">Contexto</text>
+  <text x="140" y="296" class="mono" fill="#A3A29C" font-size="11">historial · contacto · skills</text>
+
+  <!-- decidir -->
+  <rect x="1160" y="240" width="280" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1180" y="274" class="sans" fill="#F4F3EE" font-size="16" font-weight="600">Decidir</text>
+  <text x="1180" y="296" class="mono" fill="#A3A29C" font-size="11">use_tool · respond · handoff</text>
+
+  <!-- herramienta -->
+  <rect x="1160" y="480" width="280" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1180" y="514" class="sans" fill="#F4F3EE" font-size="16" font-weight="600">Herramienta</text>
+  <text x="1180" y="536" class="mono" fill="#A3A29C" font-size="11">PRE hook · permisos · POST hook</text>
+
+  <!-- verificar -->
+  <rect x="1160" y="760" width="280" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="1180" y="794" class="sans" fill="#F4F3EE" font-size="16" font-weight="600">Verificar</text>
+  <text x="1180" y="816" class="mono" fill="#A3A29C" font-size="11">forma del resultado · reintenta</text>
+
+  <!-- responder -->
+  <rect x="120" y="760" width="280" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+  <text x="140" y="794" class="sans" fill="#F4F3EE" font-size="16" font-weight="600">Responder</text>
+  <text x="140" y="816" class="mono" fill="#A3A29C" font-size="11">texto por el mismo canal</text>
+
+  <!-- persona (ámbar) -->
+  <rect x="800" y="300" width="280" height="88" rx="6" fill="#221A0C" stroke="#E8A33D" stroke-width="1.2"/>
+  <text x="820" y="334" class="sans" fill="#F4F3EE" font-size="16" font-weight="600">Persona</text>
+  <text x="820" y="356" class="mono" fill="#E8A33D" font-size="11">handoff · el turno termina acá</text>
+
+  <!-- memoria (hub) -->
+  <rect x="640" y="560" width="320" height="120" rx="8" fill="#1B2118" stroke="#4CC38A" stroke-width="1.2"/>
+  <text x="800" y="596" class="sans" fill="#F4F3EE" font-size="18" font-weight="600" text-anchor="middle">Memoria</text>
+  <text x="800" y="624" class="mono" fill="#6BD3A1" font-size="11" text-anchor="middle">NEGOCIO.md, como un CLAUDE.md</text>
+  <text x="800" y="646" class="mono" fill="#A3A29C" font-size="11" text-anchor="middle">un hilo por cliente (checkpointer)</text>
+
+  <!-- legend -->
+  <line x1="48" y1="936" x2="1552" y2="936" stroke="url(#bucle-rule)" stroke-width="1"/>
+  <g class="mono" font-size="11" letter-spacing="0.10em" fill="#A3A29C">
+    <line x1="48" y1="966" x2="88" y2="966" stroke="#4CC38A" stroke-width="1.4"/>
+    <text x="100" y="970">CAMINO DEL TURNO</text>
+    <line x1="266" y1="966" x2="306" y2="966" stroke="#6BD3A1" stroke-width="1.4" stroke-dasharray="6,4"/>
+    <text x="318" y="970">REINTENTO</text>
+    <line x1="420" y1="966" x2="460" y2="966" stroke="#A3A29C" stroke-width="1.4" stroke-dasharray="5,4"/>
+    <text x="472" y="970">VUELTA AL PRÓXIMO MENSAJE</text>
+    <line x1="720" y1="966" x2="760" y2="966" stroke="#E8A33D" stroke-width="1.6"/>
+    <text x="772" y="970">NECESITA UNA PERSONA</text>
+    <text x="1552" y="970" text-anchor="end" letter-spacing="0.06em">.orqestra · Agent Kit</text>
+  </g>
+</svg>
+</body>
+</html>

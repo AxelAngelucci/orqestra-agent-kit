@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>El ciclo de la conversación en Chatwoot · Agent Kit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #131209;
+    --accent: #4CC38A;
+    --text: #F4F3EE;
+    --muted: #A3A29C;
+    --amber: #E8A33D;
+    --border: #2A2A20;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); }
+  body { width: 1600px; height: 880px; overflow: hidden; }
+  svg { display: block; }
+  .sans { font-family: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  .mono { font-family: 'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace; }
+</style>
+</head>
+<body>
+<svg width="1600" height="880" viewBox="0 0 1600 880" role="img" aria-labelledby="ciclo-title ciclo-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="ciclo-title">El ciclo pendiente / abierta de una conversación en Chatwoot</title>
+  <desc id="ciclo-desc">Máquina de estados de dos valores: pendiente la lleva el bot y abierta la lleva una persona; se llega a abierta por el handoff del agente, porque una persona tome la conversación o porque se rechace una aprobación, y se vuelve a pendiente cuando la persona la devuelve al bot.</desc>
+  <defs>
+    <radialGradient id="ciclo-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4CC38A" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#4CC38A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ciclo-rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2A2A20" stop-opacity="0"/>
+      <stop offset="10%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="90%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#2A2A20" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="ciclo-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#A3A29C"/>
+    </marker>
+    <marker id="ciclo-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4CC38A"/>
+    </marker>
+    <marker id="ciclo-arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#E8A33D"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="880" fill="#131209"/>
+  <ellipse cx="800" cy="440" rx="740" ry="360" fill="url(#ciclo-glow)"/>
+
+  <!-- header -->
+  <image href="../img/orqestra-wordmark.png" x="48" y="36" height="28" width="143" preserveAspectRatio="xMinYMin meet"/>
+  <text x="1552" y="56" class="mono" fill="#A3A29C" font-size="12" letter-spacing="0.20em" text-anchor="end">AGENT KIT · BANDEJA COMPARTIDA</text>
+  <text x="48" y="126" class="sans" fill="#F4F3EE" font-size="40" font-weight="600" letter-spacing="-0.01em">El ciclo de una conversación</text>
+  <text x="48" y="158" class="mono" fill="#A3A29C" font-size="14">Pendiente lo lleva el bot, abierta lo lleva una persona. Tres formas de abrir; una de volver.</text>
+
+  <!-- arrows -->
+  <g fill="none" stroke-width="1.4">
+    <!-- start -> pendiente -->
+    <path d="M120,420 H200" stroke="#A3A29C" marker-end="url(#ciclo-arrow)"/>
+    <!-- self loop pendiente: responde y sigue -->
+    <path d="M307,500 V545 H413 V500" stroke="#4CC38A" marker-end="url(#ciclo-arrow-accent)"/>
+    <!-- 1 handoff del agente -->
+    <path d="M520,460 H620 V620 H1188 V500" stroke="#4CC38A" marker-end="url(#ciclo-arrow-accent)"/>
+    <!-- 2 una persona la abre en Chatwoot -->
+    <path d="M307,380 V320 H1188 V380" stroke="#A3A29C" marker-end="url(#ciclo-arrow)"/>
+    <!-- 3 aprobación rechazada -->
+    <path d="M200,460 H140 V660 H1292 V500" stroke="#A3A29C" marker-end="url(#ciclo-arrow)"/>
+    <!-- devolver al bot -->
+    <path d="M1080,420 H520" stroke="#E8A33D" stroke-width="1.6" marker-end="url(#ciclo-arrow-amber)"/>
+  </g>
+
+  <!-- arrow labels -->
+  <g class="mono" font-size="11" letter-spacing="0.08em">
+    <rect x="88" y="396" width="108" height="16" rx="2" fill="#131209"/>
+    <text x="142" y="408" fill="#A3A29C" text-anchor="middle">MENSAJE ENTRANTE</text>
+
+    <rect x="300" y="556" width="120" height="16" rx="2" fill="#131209"/>
+    <text x="360" y="568" fill="#4CC38A" text-anchor="middle">RESPONDE Y SIGUE</text>
+
+    <rect x="640" y="598" width="230" height="16" rx="2" fill="#131209"/>
+    <text x="755" y="610" fill="#4CC38A" text-anchor="middle">HANDOFF · NOTA + ETIQUETAS</text>
+
+    <rect x="668" y="296" width="236" height="16" rx="2" fill="#131209"/>
+    <text x="786" y="308" fill="#A3A29C" text-anchor="middle">LA ABRE UNA PERSONA EN CHATWOOT</text>
+
+    <rect x="628" y="636" width="156" height="16" rx="2" fill="#131209"/>
+    <text x="706" y="648" fill="#A3A29C" text-anchor="middle">APROBACIÓN RECHAZADA</text>
+
+    <rect x="686" y="396" width="212" height="16" rx="2" fill="#131209"/>
+    <text x="792" y="408" fill="#E8A33D" text-anchor="middle">LO DEVUELVE AL BOT</text>
+  </g>
+
+  <!-- pendiente -->
+  <rect x="200" y="380" width="320" height="120" rx="8" fill="#17170F" stroke="#2A2A20" stroke-width="1.2"/>
+  <text x="224" y="418" class="sans" fill="#F4F3EE" font-size="18" font-weight="600">pendiente</text>
+  <text x="224" y="442" class="mono" fill="#6BD3A1" font-size="11">status: pending</text>
+  <text x="224" y="466" class="mono" fill="#A3A29C" font-size="11">el bot contesta solo</text>
+
+  <!-- abierta -->
+  <rect x="1080" y="380" width="320" height="120" rx="8" fill="#221A0C" stroke="#E8A33D" stroke-width="1.4"/>
+  <text x="1104" y="418" class="sans" fill="#F4F3EE" font-size="18" font-weight="600">abierta</text>
+  <text x="1104" y="442" class="mono" fill="#E8A33D" font-size="11">status: open</text>
+  <text x="1104" y="466" class="mono" fill="#A3A29C" font-size="11">la lleva una persona del equipo</text>
+
+  <!-- legend -->
+  <line x1="48" y1="780" x2="1552" y2="780" stroke="url(#ciclo-rule)" stroke-width="1"/>
+  <g class="mono" font-size="11" letter-spacing="0.10em" fill="#A3A29C">
+    <line x1="48" y1="808" x2="88" y2="808" stroke="#4CC38A" stroke-width="1.4"/>
+    <text x="100" y="812">LO LLEVA EL BOT</text>
+    <line x1="300" y1="808" x2="340" y2="808" stroke="#E8A33D" stroke-width="1.6"/>
+    <text x="352" y="812">LO LLEVA UNA PERSONA</text>
+    <line x1="600" y1="808" x2="640" y2="808" stroke="#A3A29C" stroke-width="1.4"/>
+    <text x="652" y="812">TRANSICIÓN DEL LADO DE CHATWOOT</text>
+    <text x="1012" y="812" fill="#E8A33D">ABIERTA: EL BOT NO CONTESTA</text>
+    <text x="1552" y="812" text-anchor="end" letter-spacing="0.06em">.orqestra · Agent Kit</text>
+  </g>
+</svg>
+</body>
+</html>

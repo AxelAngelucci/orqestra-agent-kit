@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>El recorrido de un mensaje, paso a paso · Agent Kit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #131209;
+    --accent: #4CC38A;
+    --text: #F4F3EE;
+    --muted: #A3A29C;
+    --amber: #E8A33D;
+    --border: #2A2A20;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); }
+  body { width: 1600px; height: 1120px; overflow: hidden; }
+  svg { display: block; }
+  .sans { font-family: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  .mono { font-family: 'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace; }
+</style>
+</head>
+<body>
+<svg width="1600" height="1120" viewBox="0 0 1600 1120" role="img" aria-labelledby="recorrido-title recorrido-desc" xmlns="http://www.w3.org/2000/svg">
+  <title id="recorrido-title">El recorrido de un mensaje entre cinco actores</title>
+  <desc id="recorrido-desc">Diagrama de secuencia: el cliente manda un mensaje, el gateway verifica la firma y lo encola, el worker corre el grafo de seis nodos, las herramientas devuelven el resultado y la respuesta sale por el mismo canal; en un bloque opcional, el handoff lleva la conversación a una persona en Chatwoot y vuelve al bot.</desc>
+  <defs>
+    <radialGradient id="recorrido-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4CC38A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4CC38A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="recorrido-rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2A2A20" stop-opacity="0"/>
+      <stop offset="10%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="90%" stop-color="#2A2A20" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#2A2A20" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="recorrido-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#A3A29C"/>
+    </marker>
+    <marker id="recorrido-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4CC38A"/>
+    </marker>
+    <marker id="recorrido-arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#E8A33D"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="1120" fill="#131209"/>
+  <ellipse cx="760" cy="600" rx="720" ry="460" fill="url(#recorrido-glow)"/>
+
+  <!-- header -->
+  <image href="../img/orqestra-wordmark.png" x="48" y="36" height="28" width="143" preserveAspectRatio="xMinYMin meet"/>
+  <text x="1552" y="56" class="mono" fill="#A3A29C" font-size="12" letter-spacing="0.20em" text-anchor="end">AGENT KIT · UN MENSAJE, EXTREMO A EXTREMO</text>
+  <text x="48" y="126" class="sans" fill="#F4F3EE" font-size="40" font-weight="600" letter-spacing="-0.01em">El recorrido de un mensaje</text>
+  <text x="48" y="158" class="mono" fill="#A3A29C" font-size="14">El tiempo corre hacia abajo. La respuesta sale por donde entró; si el agente no puede, entra una persona.</text>
+
+  <!-- lifelines -->
+  <g stroke="#3A3A2C" stroke-width="1" stroke-dasharray="3,3">
+    <line x1="200" y1="298" x2="200" y2="1030"/>
+    <line x1="480" y1="298" x2="480" y2="1030"/>
+    <line x1="760" y1="298" x2="760" y2="1030"/>
+    <line x1="1040" y1="298" x2="1040" y2="1030"/>
+    <line x1="1320" y1="298" x2="1320" y2="1030"/>
+  </g>
+
+  <!-- optional fragment frame -->
+  <rect x="150" y="830" width="1182" height="190" rx="4" fill="#17170F" stroke="#3A3A2C" stroke-width="1"/>
+  <rect x="150" y="830" width="44" height="18" rx="2" fill="#131209" stroke="#3A3A2C" stroke-width="1"/>
+  <text x="172" y="843" class="mono" fill="#A3A29C" font-size="10" text-anchor="middle" letter-spacing="0.12em">OPT</text>
+  <text x="208" y="858" class="mono" fill="#A3A29C" font-size="10">[si el agente no puede resolverlo]</text>
+
+  <!-- activation bars -->
+  <g fill="#242A20" stroke="#4CC38A" stroke-width="0.8">
+    <rect x="476" y="342" width="8" height="182"/>
+    <rect x="756" y="512" width="8" height="386"/>
+    <rect x="1036" y="684" width="8" height="58"/>
+    <rect x="1316" y="890" width="8" height="108"/>
+  </g>
+
+  <!-- messages -->
+  <g fill="none" stroke-width="1.4">
+    <!-- 1 cliente -> gateway -->
+    <path d="M200,346 H480" stroke="#A3A29C" marker-end="url(#recorrido-arrow)"/>
+    <!-- 2 gateway -> cliente -->
+    <path d="M480,400 H200" stroke="#A3A29C" stroke-dasharray="5,4" marker-end="url(#recorrido-arrow)"/>
+    <!-- 3 gateway self -->
+    <path d="M484,450 H548 V478 H484" stroke="#A3A29C" marker-end="url(#recorrido-arrow)"/>
+    <!-- 4 gateway -> worker -->
+    <path d="M480,516 H760" stroke="#4CC38A" marker-end="url(#recorrido-arrow-accent)"/>
+    <!-- 5 worker self -->
+    <path d="M764,570 H828 V652 H764" stroke="#4CC38A" marker-end="url(#recorrido-arrow-accent)"/>
+    <!-- 6 worker -> herramientas -->
+    <path d="M760,690 H1040" stroke="#A3A29C" marker-end="url(#recorrido-arrow)"/>
+    <!-- 7 herramientas -> worker -->
+    <path d="M1040,736 H760" stroke="#A3A29C" stroke-dasharray="5,4" marker-end="url(#recorrido-arrow)"/>
+    <!-- 8 worker -> cliente: respuesta -->
+    <path d="M760,792 H200" stroke="#4CC38A" marker-end="url(#recorrido-arrow-accent)"/>
+    <!-- 9 handoff -> persona -->
+    <path d="M760,900 H1320" stroke="#E8A33D" stroke-width="1.6" marker-end="url(#recorrido-arrow-amber)"/>
+    <!-- 10 aviso al cliente -->
+    <path d="M760,944 H200" stroke="#E8A33D" stroke-dasharray="5,4" marker-end="url(#recorrido-arrow-amber)"/>
+    <!-- 11 persona -> worker: vuelve al bot -->
+    <path d="M1320,990 H760" stroke="#E8A33D" stroke-dasharray="5,4" marker-end="url(#recorrido-arrow-amber)"/>
+  </g>
+
+  <!-- message labels -->
+  <g class="mono" font-size="11" letter-spacing="0.04em">
+    <!-- 1 -->
+    <rect x="266" y="310" width="148" height="28" rx="2" fill="#131209"/>
+    <text x="340" y="322" fill="#A3A29C" text-anchor="middle">mensaje + remitente</text>
+    <text x="340" y="334" fill="#A3A29C" text-anchor="middle">webhook firmado</text>
+    <!-- 2 -->
+    <rect x="268" y="370" width="144" height="16" rx="2" fill="#131209"/>
+    <text x="340" y="382" fill="#A3A29C" text-anchor="middle">200 ok, no reintenta</text>
+    <!-- 3 -->
+    <text x="558" y="462" fill="#A3A29C">verifica firma</text>
+    <text x="558" y="476" fill="#A3A29C">agrupa ráfagas</text>
+    <!-- 4 -->
+    <rect x="540" y="484" width="152" height="16" rx="2" fill="#131209"/>
+    <text x="616" y="496" fill="#4CC38A" text-anchor="middle">lote de hasta 20</text>
+    <!-- 5 -->
+    <rect x="838" y="576" width="176" height="56" rx="2" fill="#131209"/>
+    <text x="848" y="590" fill="#6BD3A1">contexto → decidir</text>
+    <text x="848" y="608" fill="#6BD3A1">→ herramienta</text>
+    <text x="848" y="626" fill="#6BD3A1">→ verificar → responder</text>
+    <!-- 6 -->
+    <rect x="820" y="652" width="156" height="28" rx="2" fill="#131209"/>
+    <text x="898" y="664" fill="#A3A29C" text-anchor="middle">tool call</text>
+    <text x="898" y="676" fill="#A3A29C" text-anchor="middle">+ argumentos</text>
+    <!-- 7 -->
+    <rect x="866" y="704" width="68" height="16" rx="2" fill="#131209"/>
+    <text x="900" y="716" fill="#A3A29C" text-anchor="middle">resultado</text>
+    <!-- 8 -->
+    <rect x="272" y="760" width="136" height="16" rx="2" fill="#131209"/>
+    <text x="340" y="772" fill="#4CC38A" text-anchor="middle">texto de respuesta</text>
+    <!-- 9 -->
+    <rect x="812" y="866" width="176" height="16" rx="2" fill="#131209"/>
+    <text x="900" y="878" fill="#E8A33D" text-anchor="middle">handoff + resumen</text>
+    <!-- 10 -->
+    <rect x="278" y="910" width="124" height="16" rx="2" fill="#131209"/>
+    <text x="340" y="922" fill="#E8A33D" text-anchor="middle">mensaje de handoff</text>
+    <!-- 11 -->
+    <rect x="1092" y="956" width="176" height="16" rx="2" fill="#131209"/>
+    <text x="1180" y="968" fill="#E8A33D" text-anchor="middle">lo devuelve a pendiente</text>
+  </g>
+
+  <!-- actors -->
+  <g>
+    <rect x="92" y="210" width="216" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+    <text x="200" y="245" class="sans" fill="#F4F3EE" font-size="16" font-weight="600" text-anchor="middle">Cliente</text>
+    <text x="200" y="267" class="mono" fill="#A3A29C" font-size="10" text-anchor="middle">WhatsApp · email · SMS</text>
+
+    <rect x="372" y="210" width="216" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+    <text x="480" y="245" class="sans" fill="#F4F3EE" font-size="16" font-weight="600" text-anchor="middle">Gateway + cola</text>
+    <text x="480" y="267" class="mono" fill="#A3A29C" font-size="10" text-anchor="middle">firma · ráfagas · lote</text>
+
+    <rect x="652" y="210" width="216" height="88" rx="6" fill="#1B2118" stroke="#4CC38A" stroke-width="1.2"/>
+    <text x="760" y="245" class="sans" fill="#F4F3EE" font-size="16" font-weight="600" text-anchor="middle">Worker · grafo</text>
+    <text x="760" y="267" class="mono" fill="#6BD3A1" font-size="10" text-anchor="middle">seis nodos, un hilo</text>
+
+    <rect x="932" y="210" width="216" height="88" rx="6" fill="#17170F" stroke="#2A2A20" stroke-width="1"/>
+    <text x="1040" y="245" class="sans" fill="#F4F3EE" font-size="16" font-weight="600" text-anchor="middle">Herramientas</text>
+    <text x="1040" y="267" class="mono" fill="#A3A29C" font-size="10" text-anchor="middle">CRM · ERP · agenda · MCP</text>
+
+    <rect x="1212" y="210" width="216" height="88" rx="6" fill="#221A0C" stroke="#E8A33D" stroke-width="1.2"/>
+    <text x="1320" y="245" class="sans" fill="#F4F3EE" font-size="16" font-weight="600" text-anchor="middle">Persona</text>
+    <text x="1320" y="267" class="mono" fill="#E8A33D" font-size="10" text-anchor="middle">Chatwoot, bandeja</text>
+  </g>
+
+  <!-- legend -->
+  <line x1="48" y1="1050" x2="1552" y2="1050" stroke="url(#recorrido-rule)" stroke-width="1"/>
+  <g class="mono" font-size="11" letter-spacing="0.10em" fill="#A3A29C">
+    <line x1="48" y1="1078" x2="88" y2="1078" stroke="#A3A29C" stroke-width="1.4"/>
+    <text x="100" y="1082">LLAMADA</text>
+    <line x1="220" y1="1078" x2="260" y2="1078" stroke="#A3A29C" stroke-width="1.4" stroke-dasharray="5,4"/>
+    <text x="272" y="1082">RESPUESTA</text>
+    <line x1="404" y1="1078" x2="444" y2="1078" stroke="#4CC38A" stroke-width="1.4"/>
+    <text x="456" y="1082">CAMINO FELIZ</text>
+    <line x1="600" y1="1078" x2="640" y2="1078" stroke="#E8A33D" stroke-width="1.6"/>
+    <text x="652" y="1082">HANDOFF</text>
+    <text x="1552" y="1082" text-anchor="end" letter-spacing="0.06em">.orqestra · Agent Kit</text>
+  </g>
+</svg>
+</body>
+</html>

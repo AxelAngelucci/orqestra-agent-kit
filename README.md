@@ -1,177 +1,378 @@
-# agent-kit
 
-Deployable boilerplate of the multi-channel business agent from the IDEA-013 video:
-a LangGraph agent that answers **WhatsApp, email and SMS**, qualifies leads, books
-appointments, updates the **CRM**, queries the **ERP**, hands the conversation to a
-human through an inbox (**Chatwoot**, deployed separately) and **logs every step**.
-Python 3.12, FastAPI + LangGraph, hexagonal architecture (ports and adapters), Docker
-Compose with Postgres and Redis.
+# Agent Kit de .orqestra
 
-The business content is Spanish (a car dealership, `config/`); all code, tests and
-documentation are English.
+Un agente de IA escrito en código —no un prompt suelto— que atiende **WhatsApp, email y SMS**,
+califica leads, agenda turnos, actualiza el **CRM**, consulta el **ERP**, deriva la conversación a
+una persona por **Chatwoot** y **deja registro de cada paso**. Es Python 3.12 + FastAPI +
+LangGraph, con arquitectura hexagonal (puertos y adaptadores) y Docker Compose con Postgres y
+Redis. Se configura como un proyecto de Claude Code (`NEGOCIO.md`, skills, hooks, permisos) y se
+despliega en cualquier empresa. El contenido del negocio está en español (una concesionaria de
+autos, en `config/`); el código, los tests y la documentación están en inglés.
 
-## Features
+## Si no sos técnico
 
-| Area | What ships |
+Abrí esta carpeta con un agente de código (Claude Code, Pi, OpenCode, Cursor…) y pedile
+**«configurá el agente para mi negocio»**. La skill `setup-business` hace que el agente te lleve
+de la mano, en tu idioma y **una pregunta a la vez**:
+
+- **Te pregunta** qué hace tu negocio, por dónde te escriben los clientes, dónde guardás clientes
+  y stock, y qué puede decidir el agente solo.
+- **Escribe** `config/NEGOCIO.md` (tu negocio, como si fuera el `CLAUDE.md` del proyecto), `.env`
+  a partir de `config/env.example`, y `config/permissions.yaml` con el monto a partir del cual
+  quiere permiso. Las claves van solo a `.env`, que no se sube al repo.
+- **Verifica** y no te dice "listo" hasta que pasa: `make test`, la API y el worker levantados, y
+  el JSON de `http://localhost:8000/health` con los adaptadores y canales que quedaron activos.
+
+Lo que necesitás tener: **Chatwoot o una cuenta de Meta** para WhatsApp, una **clave de un
+modelo** (OpenAI o cualquier endpoint compatible) y **Docker** si querés desplegarlo. Si todavía
+no tenés CRM, ERP ni agenda, arranca igual con datos de demo.
+
+La skill completa, con el cuestionario y las compuertas de decisión:
+[`.agents/skills/setup-business/SKILL.md`](.agents/skills/setup-business/SKILL.md).
+
+
+<p align="center"><em>Cómo viaja un mensaje.</em></p>
+
+## Índice
+
+- [Qué hay adentro](#qué-hay-adentro)
+- [Arquitectura en criollo](#arquitectura-en-criollo)
+- [Arrancar en 3 pasos](#arrancar-en-3-pasos)
+- [Qué pasa sin clave de IA](#qué-pasa-sin-clave-de-ia)
+- [Configuración](#configuración)
+- [Canales](#canales)
+- [Integraciones](#integraciones)
+- [Permisos y aprobaciones](#permisos-y-aprobaciones)
+- [Logs y auditoría](#logs-y-auditoría)
+- [Desplegar con Docker](#desplegar-con-docker)
+- [Documentación](#documentación)
+- [Pruebas](#pruebas)
+- [Preguntas que aparecen siempre](#preguntas-que-aparecen-siempre)
+- [Licencia](#licencia)
+
+## Qué hay adentro
+
+| Área | Qué trae |
 |---|---|
-| Channels | WhatsApp through Chatwoot (AgentBot + signed webhook), WhatsApp direct (Meta Cloud API), SMS (Twilio), email (IMAP polling + SMTP) |
-| Agent loop | Six-node LangGraph graph with a checkpointed per-conversation thread, a tool registry, PRE/POST hooks and deny-by-default permissions |
-| Business tools | CRM (find/upsert contact, stage, note, next step), ERP (stock, price, order status, balance, quote, order), calendar (free slots, reserve, reschedule, cancel), knowledge base search, inbox notes and labels |
-| Subagents | Lead qualifier, appointment scheduler, ERP consultant, follow-up ladder (24 h / 72 h / 168 h) |
-| Integrations | In-memory adapters for every port (zero credentials), HubSpot CRM, Chatwoot contacts as CRM, generic REST/OpenAPI ERP, Google Calendar, markdown knowledge base |
-| Human in control | Chatwoot `pending`/`open` cycle, private note + labels + notifier on handoff, worker skips conversations a human owns |
-| Governance | `config/permissions.yaml` (auto / approval_required thresholds / blocked), `/admin/approvals/{id}/decide`, AuditEvent trail, optional LangSmith tracing |
-| Extensibility | Any external MCP server (stdio or streamable HTTP) declared in `MCP_SERVERS`; its tools join the same registry, hooks and permissions as `<server>__<tool>` |
+| Canales | WhatsApp por Chatwoot (AgentBot + webhook firmado), WhatsApp directo (Meta Cloud API), SMS (Twilio), email (polling IMAP + SMTP) |
+| Bucle del agente | Grafo LangGraph de seis nodos con un hilo por conversación (checkpointer), registro de herramientas, hooks PRE/POST y permisos cerrados por defecto |
+| Herramientas de negocio | CRM (buscar/crear contacto, etapa, nota, próximo paso), ERP (stock, precio, estado de pedido, saldo, cotización, pedido), agenda (horarios libres, reservar, reprogramar, cancelar), búsqueda en la base de conocimiento, notas y etiquetas en la bandeja |
+| Subagentes | Calificador de leads, agendador de turnos, consultor de ERP, escalera de seguimiento (24 h / 72 h / 168 h) |
+| Integraciones | Adaptadores en memoria para todos los puertos (cero credenciales), HubSpot como CRM, contactos de Chatwoot como CRM, ERP REST/OpenAPI genérico, Google Calendar, base de conocimiento en markdown |
+| Humano al control | Ciclo `pending`/`open` de Chatwoot, nota privada + etiquetas + aviso en el handoff, y el worker saltea las conversaciones que tomó una persona |
+| Gobierno | `config/permissions.yaml` (`auto`, umbrales de `approval_required`, `blocked`), `POST /admin/approvals/{id}/decide`, rastro de `AuditEvent`, trazas opcionales en LangSmith |
+| Extensibilidad | Cualquier servidor MCP externo (stdio o streamable HTTP) declarado en `MCP_SERVERS`; sus herramientas entran al mismo registro, los mismos hooks y los mismos permisos como `<servidor>__<herramienta>` |
 
-## Architecture at a glance
+## Arquitectura en criollo
 
-```mermaid
-flowchart LR
-  subgraph Channels
-    WA[WhatsApp / Chatwoot]
-    META[WhatsApp / Meta Cloud API]
-    SMS[SMS / Twilio]
-    MAIL[Email / IMAP + SMTP]
-  end
-  CH[ChannelGateway adapters] --> Q[Queue port]
-  META --> CH
-  SMS --> CH
-  MAIL --> CH
-  WA --> CH
-  Q --> W[Worker]
-  W --> S[AgentService]
-  S --> G[LangGraph: contexto -> decidir -> herramienta -> verificar -> responder / persona]
-  G --> T[Tool registry + PRE/POST hooks + permissions]
-  T --> P[(Ports: CRM ERP Calendar KB Store Approvals Scheduler Inbox Audit Notifier)]
-  G --> P
-  W --> CH2[ChannelGateway.send]
-  S --> INBOX[Inbox: Chatwoot pending/open]
-```
+Es hexagonal: un dominio puro, un conjunto de protocolos (`ports/`) y un núcleo de agente que
+solo conoce esos protocolos. Los adaptadores —Chatwoot, Meta, Twilio, IMAP/SMTP, HubSpot, ERP
+REST, Google Calendar— se cambian desde configuración. **Nada del núcleo importa un adaptador.**
+El único lugar que sabe qué clase llena cada puerto es `src/agent_kit/composition.py`
+(`build_ports`, `prepare_ports`, `build_runtime`).
 
-Full layer map, the N1–N22 architecture map and the message flow: [docs/architecture.md](docs/architecture.md).
+Dos procesos comparten ese contenedor: `uvicorn agent_kit.gateway.main:app` recibe los webhooks,
+encola y sirve `/health` y `/admin/*`; `python -m agent_kit.worker` drena la cola, manda las
+respuestas, corre los trabajos programados y hace el polling del email.
 
-## Not a developer? Guided setup
+El agente es un grafo de **seis nodos** (`contexto → decidir → herramienta → verificar →
+responder`, más `persona`), con un reintento acotado y una salida limpia a una persona. El
+estado de cada cliente vive en la memoria: `NEGOCIO.md` como perfil del negocio y un hilo
+(checkpointer) por conversación.
 
-Open this project with a coding agent (Claude Code, Pi, OpenCode, Cursor…) and ask it to
-**set up the agent for your business**. The `setup-business` skill makes the agent walk
-you through the configuration in plain language, one question at a time: what your
-business does, which channels you use, where your clients and stock live, and what the
-agent may do alone. You answer; it writes `config/NEGOCIO.md`, `.env` and the rest, then
-runs the checks. See [`.agents/skills/setup-business/SKILL.md`](.agents/skills/setup-business/SKILL.md).
+<p align="center"><img src="docs/img/bucle-agente.png" alt="El bucle del agente: contexto, decidir, herramienta, verificar, responder y persona alrededor de la memoria"></p>
 
-## Quick start
+<p align="center"><em>El bucle del agente: seis nodos, un reintento y la salida a una persona.</em></p>
 
-Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Docker (only for
+Cuando el agente no puede o no debe seguir, la conversación se abre en Chatwoot y pasa a una
+persona: `toggle_status(open)`, nota privada con el resumen, etiquetas y aviso. Desde ahí el bot
+no contesta más; si la persona la devuelve a `pending`, el bot retoma.
+
+<p align="center"><img src="docs/img/ciclo-chatwoot.png" alt="El ciclo pendiente / abierta de una conversación en Chatwoot"></p>
+
+<p align="center"><em>El ciclo de la conversación: pendiente lo lleva el bot, abierta lo lleva una persona.</em></p>
+
+Y así viaja un mensaje, con el tiempo hacia abajo y el handoff como camino alternativo:
+
+<p align="center"><img src="docs/img/recorrido-mensaje.png" alt="El recorrido de un mensaje: cliente, gateway y cola, worker y grafo, herramientas, respuesta y handoff"></p>
+
+<p align="center"><em>El recorrido de un mensaje, paso a paso.</em></p>
+
+El mapa completo de capas, la tabla N1–N22 del lienzo original y el recorrido de un mensaje con
+los eventos que se registran: [docs/architecture.md](docs/architecture.md).
+
+## Arrancar en 3 pasos
+
+Requisitos: Python 3.12, [uv](https://docs.astral.sh/uv/) y Docker (solo para
 `make compose-up`).
 
 ```bash
-make install     # uv sync: dependencies + the project in editable mode
-make env         # copies config/env.example to .env (never overwrites an existing .env)
+make install     # uv sync: dependencias + el proyecto en modo editable
+make env         # copia config/env.example a .env (nunca pisa un .env existente)
 make test        # uv run pytest -q
 make compose-up  # docker compose -f deploy/docker-compose.yml up --build -d
 ```
 
-`make help` lists every target (`lint`, `typecheck`, `format`, `run-api`,
-`run-worker`, `compose-down`).
+`make help` lista todos los objetivos (`lint`, `typecheck`, `format`, `run-api`, `run-worker`,
+`compose-down`).
 
-### It runs with zero credentials
+### Anda sin ninguna credencial
 
-Every port defaults to an in-memory adapter (`CRM_ADAPTER=memory`,
-`ERP_ADAPTER=memory`, `CALENDAR_ADAPTER=memory`, `KB_ADAPTER=memory`,
-`STORE_ADAPTER=memory`, `QUEUE_ADAPTER=memory`, `INBOX_ADAPTER=none`) and every
-channel toggle is `false`. `config/erp/memory.yaml` seeds a small demo catalogue and
-`config/NEGOCIO.md` plus `config/skills/*.md` plus `config/knowledge/*.md` provide
-the business content, so the API, the worker and the test suite run with no
-credentials at all.
+Todos los puertos arrancan con un adaptador en memoria (`CRM_ADAPTER=memory`, `ERP_ADAPTER=memory`,
+`CALENDAR_ADAPTER=memory`, `KB_ADAPTER=memory`, `STORE_ADAPTER=memory`, `QUEUE_ADAPTER=memory`,
+`INBOX_ADAPTER=none`) y todos los canales están apagados. `config/erp/memory.yaml` siembra un
+catálogo de demo, y `config/NEGOCIO.md` más `config/skills/*.md` más `config/knowledge/*.md` dan el
+contenido del negocio. Así la API, el worker y la suite de tests corren sin una sola clave.
 
-### What happens without `LLM_API_KEY`
+## Qué pasa sin clave de IA
 
-`Settings.llm_configured` is `bool(llm_api_key or llm_base_url)`, and the decider is
-always `LLMDecider`. Without a key:
+`Settings.llm_configured` es `bool(llm_api_key or llm_base_url)` y el decisor siempre es
+`LLMDecider`. Sin clave:
 
-- **Lead qualification still works**: the qualifier is built without a model and
-  falls back to the keyword heuristics in `subagents/qualifier.py` (need, budget,
-  urgency, decision maker, appointment; score 0–100; stage `new`/`qualifying`/`qualified`).
-- **No decision is ever produced**: `LLMDecider.decide` calls `chat_model()`, which
-  raises `RuntimeError("the LLM is not configured (set LLM_API_KEY or LLM_BASE_URL)")`;
-  the exception is caught and degraded to `Decision(action="handoff", delegate="human")`.
-  So every inbound conversation goes to the `persona` node, no tool runs, and the
-  customer receives `handoff_message` from `config/NEGOCIO.md`
+- **La calificación de leads sigue andando**: el calificador se arma sin modelo y cae en las
+  heurísticas por palabra clave de `subagents/qualifier.py` (necesidad, presupuesto, urgencia,
+  decisor, turno; puntaje 0–100; etapa `new`/`qualifying`/`qualified`).
+- **No se produce ninguna decisión**: `LLMDecider.decide` llama a `chat_model()`, que levanta
+  `RuntimeError("the LLM is not configured (set LLM_API_KEY or LLM_BASE_URL)")`; la excepción se
+  atrapa y se degrada a `Decision(action="handoff", delegate="human")`. O sea: toda conversación
+  que entra termina en el nodo `persona`, no se ejecuta ninguna herramienta y el cliente recibe
+  el `handoff_message` de `config/NEGOCIO.md`
   (`"Te paso con una persona del equipo para seguir con esto."`).
-- **The conversation status becomes `open`** and the handoff note, labels, notifier
-  call and CRM note still happen, so the run is fully auditable.
+- **La conversación queda en `open`** y el handoff igual deja nota, etiquetas, aviso y nota en el
+  CRM: la corrida queda auditada de punta a punta.
 
-Set `LLM_API_KEY` (and optionally `LLM_MODEL`, `LLM_PROVIDER`, `LLM_BASE_URL`) to get
-real decisions and replies.
+Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente `LLM_MODEL`,
+`LLM_PROVIDER`, `LLM_BASE_URL`).
 
-## Configuration
+## Configuración
 
-- **Template**: [`config/env.example`](config/env.example) documents every variable
-  `agent_kit.config.Settings` understands. Copy it with `make env`; the harness keeps
-  the template out of `.env` on purpose (see
-  [ADR 0005](docs/adr/0005-env-template-outside-dotenv.md)).
-- **Adapter selection**: one variable per port (`CRM_ADAPTER`, `ERP_ADAPTER`,
-  `CALENDAR_ADAPTER`, `KB_ADAPTER`, `STORE_ADAPTER`, `QUEUE_ADAPTER`,
-  `INBOX_ADAPTER`) plus one toggle per channel (`CHATWOOT_ENABLED`,
-  `WHATSAPP_META_ENABLED`, `EMAIL_ENABLED`, `SMS_TWILIO_ENABLED`). `Settings`
-  validates the pair (selected adapter ⇒ required credentials) at startup.
-- **Business content**: `config/NEGOCIO.md` (the business file injected into the
-  prompt), `config/skills/*.md` (Spanish procedures with YAML front matter and
-  triggers), `config/knowledge/*.md` (knowledge base), `config/erp/*.yaml` (ERP
-  catalogues and mappings), `config/permissions.yaml` (tool policy).
+- **Plantilla**: [`config/env.example`](config/env.example) documenta cada variable que entiende
+  `agent_kit.config.Settings`. Copiala con `make env`; la plantilla vive fuera de `.env` a
+  propósito (ver [ADR 0005](docs/adr/0005-env-template-outside-dotenv.md)).
+- **Selección de adaptadores**: una variable por puerto (`CRM_ADAPTER`, `ERP_ADAPTER`,
+  `CALENDAR_ADAPTER`, `KB_ADAPTER`, `STORE_ADAPTER`, `QUEUE_ADAPTER`, `INBOX_ADAPTER`) más un
+  interruptor por canal (`CHATWOOT_ENABLED`, `WHATSAPP_META_ENABLED`, `EMAIL_ENABLED`,
+  `SMS_TWILIO_ENABLED`). `Settings` valida el par (adaptador elegido ⇒ credenciales que necesita)
+  al arrancar.
 
-## Where to plug things in
+| Grupo | Variables | Para qué |
+|---|---|---|
+| Aplicación | `APP_ENV`, `LOG_LEVEL` | `local` / `test` / `production` y nivel de log |
+| Modelo | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_BASE_URL` | decisiones y redacción; con `LLM_BASE_URL` apuntás a cualquier endpoint compatible |
+| Adaptadores | `CRM_ADAPTER`, `ERP_ADAPTER`, `CALENDAR_ADAPTER`, `KB_ADAPTER`, `STORE_ADAPTER`, `QUEUE_ADAPTER`, `INBOX_ADAPTER` | qué implementación usa cada puerto; `memory` no pide credenciales |
+| Canales | `CHATWOOT_ENABLED`, `WHATSAPP_META_ENABLED`, `EMAIL_ENABLED`, `SMS_TWILIO_ENABLED` | prender solo los que tengan credenciales reales |
+| Chatwoot | `CHATWOOT_BASE_URL`, `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_API_TOKEN`, `CHATWOOT_WEBHOOK_SECRET`, `CHATWOOT_HMAC_TOKEN` | bandeja + AgentBot en un despliegue aparte |
+| WhatsApp directo | `META_VERIFY_TOKEN`, `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_APP_SECRET`, `META_API_VERSION` | Cloud API de Meta |
+| SMS | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_WEBHOOK_URL` | Twilio; la URL tiene que ser la pública exacta porque Twilio firma ahí |
+| Email | `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASSWORD`, `IMAP_MAILBOX`, `IMAP_POLL_SECONDS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_STARTTLS`, `EMAIL_FROM` | polling de entrada y envío por SMTP |
+| CRM y agenda | `HUBSPOT_API_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_JSON_PATH`, `GOOGLE_CALENDAR_ID` | HubSpot y Google Calendar |
+| ERP | `ERP_BASE_URL`, `ERP_API_KEY`, `ERP_CONFIG_PATH` | REST/OpenAPI con mapeo YAML |
+| MCP | `MCP_SERVERS` | lista JSON de servidores externos |
+| Persistencia y cola | `POSTGRES_DSN`, `REDIS_URL`, `QUEUE_DEBOUNCE_SECONDS`, `QUEUE_BATCH_SIZE` | store y cola reales, y cómo se agrupan las ráfagas |
+| Observabilidad | `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY` | trazas opcionales (apagadas por defecto) |
+| Contenido del negocio | `BUSINESS_CONFIG_DIR`, `FOLLOW_UP_SCHEDULE_HOURS` | dónde viven `NEGOCIO.md`, las skills y la base de conocimiento; cada cuánto se hace el seguimiento |
+| Admin | `ADMIN_API_TOKEN` | sin token, `/admin/*` responde 404 |
+| compose | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `API_PORT` | bootstrap del docker compose |
 
-- **Adapters**: implement the port protocol from `src/agent_kit/ports/`, live under
-  `src/agent_kit/adapters/<port>/<name>/`, and are selected from
-  `src/agent_kit/config.py`. The composition root (`src/agent_kit/composition.py`)
-  builds the `Ports` container with `build_ports(settings)`, performs startup work in
-  `prepare_ports(ports)` and returns `(Ports, AgentService)` from
-  `build_runtime(settings)`; the API (`uvicorn agent_kit.gateway.main:app`) and the
-  worker (`python -m agent_kit.worker`) both run from that container.
-- **MCP servers**: `MCP_SERVERS` is a JSON list of
-  `{name, transport, command?, args?, env?, url?, headers?}` entries; tools are
-  registered as `<server>__<tool>` and matched by that name in
-  `config/permissions.yaml`. Example servers: [docs/integrations.md](docs/integrations.md#external-mcp-servers).
+- **Contenido del negocio**: `config/NEGOCIO.md` (el archivo del negocio que se inyecta en el
+  prompt), `config/skills/*.md` (procedimientos en español con front matter YAML y disparadores),
+  `config/knowledge/*.md` (base de conocimiento), `config/erp/*.yaml` (catálogos y mapeos del ERP),
+  `config/permissions.yaml` (política de herramientas).
 
-## Documentation
+## Canales
 
-| Document | Contents |
+Los cuatro adaptadores implementan el mismo puerto (`ChannelGateway`), así que el resto de la
+aplicación no sabe —ni le importa— por dónde entró la conversación. `parse_inbound` devuelve
+`None` para todo lo que **no es un mensaje nuevo de un cliente**: acuses de entrega, callbacks de
+estado, el eco de la propia cuenta, correo automático y duplicados. Si la firma no valida, el
+payload se descarta (no se reintenta).
+
+- **WhatsApp por Chatwoot (recomendado si hay equipo)**: Chatwoot maneja la conexión con WhatsApp
+  y el agente se registra como **AgentBot**; cada mensaje del cliente llega como un webhook
+  firmado. Chatwoot se despliega aparte: [deploy/chatwoot/README.md](deploy/chatwoot/README.md).
+- **WhatsApp directo (Meta Cloud API)**: sin Chatwoot, con el webhook de Meta y su verificación.
+- **Un solo gateway de WhatsApp por despliegue**: prender `CHATWOOT_ENABLED` y
+  `WHATSAPP_META_ENABLED` a la vez se rechaza al cablear (`one WhatsApp gateway per deployment`).
+- **Email**: no tiene webhook de entrada; el worker hace polling del buzón (`EmailPoller`) y
+  encola lo que encuentra. Las respuestas salen por SMTP.
+- **SMS**: Twilio firma el webhook, por eso `TWILIO_WEBHOOK_URL` tiene que ser la URL pública real.
+
+Cómo agregar un canal nuevo, y el detalle de cada proveedor: [docs/channels.md](docs/channels.md).
+
+## Integraciones
+
+Cada sistema del negocio está detrás de un puerto, así que el agente llama a `ports.crm`,
+`ports.erp`, `ports.calendar` y `ports.knowledge` y nunca a un SDK de un proveedor.
+
+| Puerto | Métodos |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | Hexagonal layers, M4 map N1–N22 → modules, the six-node graph, Chatwoot handoff cycle, one message end to end, audit events |
-| [docs/adr/](docs/adr/) | Five decision records (ports/adapters, six-node graph, Chatwoot apart, MCP behind hooks, env template outside `.env`) |
-| [docs/channels.md](docs/channels.md) | Add a channel; Chatwoot WhatsApp, Meta Cloud API, Twilio, IMAP/SMTP setup |
-| [docs/integrations.md](docs/integrations.md) | CRM/ERP/Calendar/KnowledgeBase ports, HubSpot, REST ERP mapping, Google Calendar, knowledge base, MCP servers, conformance suite |
-| [docs/permissions.md](docs/permissions.md) | `config/permissions.yaml` schema, PRE/POST gating, approval flow, handoff, MCP tool names |
-| [docs/observability.md](docs/observability.md) | AuditEvent types, where they are stored, LangSmith opt-in, admin audit endpoint |
-| [docs/deployment.md](docs/deployment.md) | Compose stack, env → `.env`, production checklist, Postgres checkpointer, worker scaling, Chatwoot apart |
-| [docs/video-walkthrough.md](docs/video-walkthrough.md) | The six script parts mapped to code and tests |
+| `CRM` | `find_contact`, `upsert_contact`, `set_stage`, `add_note`, `set_next_step` |
+| `ERP` | `stock`, `price`, `order_status`, `balance`, `create_quote`, `create_order` |
+| `Calendar` | `free_slots`, `reserve`, `reschedule`, `cancel` |
+| `KnowledgeBase` | `search(query, k=4)` |
 
-## Testing
+- **CRM**: `memory` (diccionario), `chatwoot` (los contactos de la bandeja como CRM) o `hubspot`.
+  Con Chatwoot, la etapa y el próximo paso se guardan como atributos del contacto; con HubSpot,
+  como propiedades del contacto.
+- **ERP**: `memory` (catálogo de demo) o `rest`, que se configura con un YAML
+  (`config/erp/rest.example.yaml`): paths, métodos, mapeo de respuesta y dónde viaja la API key.
+  No hay ningún ERP compilado adentro.
+- **Agenda**: `memory` (grilla de 30 minutos) o `google` (Google Calendar con service account).
+- **Base de conocimiento**: markdown en memoria; usa embeddings solo cuando hay `LLM_API_KEY`.
+- **MCP**: `MCP_SERVERS` es una lista JSON de `{name, transport, command?, args?, env?, url?,
+  headers?}`. Las herramientas se registran como `<servidor>__<herramienta>` y se matchean por ese
+  nombre en `config/permissions.yaml`, con los mismos hooks y permisos que las nativas. Ejemplo:
+  [docs/integrations.md](docs/integrations.md#external-mcp-servers).
+- **Dónde se enchufa algo nuevo**: implementá el protocolo del puerto en
+  `src/agent_kit/ports/`, poné el adaptador en `src/agent_kit/adapters/<puerto>/<nombre>/` y
+  elegilo desde `src/agent_kit/config.py`; el cableado se hace en el composition root
+  (`src/agent_kit/composition.py`). El núcleo no se toca.
 
-`make test` runs the unit suite, the port conformance suite
-(`tests/contract/suite.py`, reused by every adapter) and the end-to-end M7 trace in
-`tests/integration/test_agent_conversation.py`. `make lint` (`ruff check .`) and
-`make typecheck` (`mypy src`, strict) are the other two gates.
+Detalle de mapeos y credenciales: [docs/integrations.md](docs/integrations.md).
 
-## Troubleshooting
+## Permisos y aprobaciones
 
-- `make env` prints `.env already exists, leaving it untouched` — that is the
-  documented behaviour; edit or move `.env` yourself.
-- `ValueError: crm_adapter=hubspot requires hubspot_api_token` (or the equivalent for
-  Chatwoot, REST ERP, Google Calendar, Meta, Twilio, email) — the selector and its
-  credentials must be set together; `Settings` fails fast instead of falling back.
-- Webhook answers `200` but nothing happens: channel payloads that fail the signature
-  check are dropped on purpose (Meta and Twilio fail closed without their secret /
-  auth token). Check `CHATWOOT_WEBHOOK_SECRET`, `META_APP_SECRET`,
-  `TWILIO_WEBHOOK_URL`.
-- `/admin/*` answers `404`: `ADMIN_API_TOKEN` is not set, so the admin API is hidden.
-- A conversation is never answered by the agent: a human owns it (`status: open`); the
-  worker skips and acks those batches with `{"skipped": "human_in_control"}`.
-- Two workers on `QUEUE_ADAPTER=memory`: the in-memory queue and store are
-  single-process. Use `memory` for local runs and `redis`/`postgres` when you scale.
+Toda llamada a una herramienta pasa por una compuerta antes de correr: un archivo
+(`config/permissions.yaml`), un objeto de política (`agent/permissions.py`) y un hook
+(`agent/hooks.py`). El modelo no puede saltearla: elige un nombre de herramienta, y el nombre es
+lo que la política matchea.
 
-## License
+```yaml
+auto:                       # el agente puede llamarlas solo
+  - crm_*
+  - kb_search
+approval_required:          # una persona aprueba si un parámetro cruza el umbral
+  erp_create_quote:
+    total: 5000
+blocked:                    # nunca, aunque otro patrón las permita
+  - erp_delete_*
+  - "*__delete_*"           # las herramientas MCP se llaman <servidor>__<herramienta>
+```
 
-No license file is shipped with this repository yet; add one before distributing it
-outside your organisation.
+- Solo hay tres claves (`auto`, `approval_required`, `blocked`); cualquier otra es un `ValueError`
+  al cargar, así un typo no apaga una regla en silencio.
+- El orden de evaluación es `blocked` → `approval_required` → `auto`: lo bloqueado gana siempre.
+- Los umbrales comparan `Decimal`: por encima del monto se pide aprobación, justo en el monto pasa
+  solo, y si el parámetro falta o no es comparable, se pide aprobación (nunca se asume "es
+  poquito").
+- Lo que no matchea ninguna sección queda bloqueado (`tool not permitted by policy: <nombre>`).
+- Las aprobaciones se deciden por API: `POST /admin/approvals/{approval_id}/decide`.
+
+Esquema completo, hooks PRE/POST y casos de error: [docs/permissions.md](docs/permissions.md).
+
+## Logs y auditoría
+
+La auditoría está siempre prendida y es estructurada, por conversación. `AuditEventType` tiene
+siete valores y cada uno se arma con un constructor de `observability/events.py`, así un tipo
+siempre lleva los mismos campos:
+
+| Tipo | Qué guarda |
+|---|---|
+| `message` | dirección (`in`/`out`), texto y, si entró, adjuntos y remitente |
+| `decision` | acción, razonamiento, herramienta y argumentos (o el motivo de un salto) |
+| `tool_call` | herramienta, argumentos, estado, resultado y latencia |
+| `latency` | un evento por nodo del grafo |
+| `error` | error, dónde pasó y un código cuando aplica |
+| `handoff` | quién, qué quiere, etapa y puntaje, etiquetas y próximo paso sugerido |
+| `approval` | id, herramienta, argumentos, estado y quién la decidió |
+
+Los eventos van al puerto `AuditLog` (memoria o Postgres) y LangSmith es opt-in
+(`LANGSMITH_TRACING=false` por defecto). Tipos, almacenamiento y endpoint de auditoría:
+[docs/observability.md](docs/observability.md).
+
+## Desplegar con Docker
+
+Son dos procesos, dos servicios de datos y una sola imagen. Chatwoot, si lo usás, es un tercer
+despliegue aparte.
+
+```bash
+docker compose -f deploy/docker-compose.yml up --build -d
+```
+
+| Servicio | Comando | Nota |
+|---|---|---|
+| `api` | `uvicorn agent_kit.gateway.main:app --host 0.0.0.0 --port 8000` | publica `${API_PORT:-8000}:8000`; arma los puertos, carga las herramientas MCP y construye el `AgentService` |
+| `worker` | `python -m agent_kit.worker` | drena la cola, corre los trabajos que vencen y hace el polling del email; corta limpio con `SIGTERM`/`SIGINT` |
+| `postgres` | `postgres:16-alpine` | volumen `postgres-data`, healthcheck con `pg_isready` |
+| `redis` | `redis:7-alpine --appendonly yes` | volumen `redis-data`, healthcheck con `redis-cli ping` |
+
+Los dos servicios de la app comparten el mismo build (`Dockerfile`), esperan a que Postgres y
+Redis estén sanos y leen `../.env` con `required: false`: el stack arranca incluso antes de
+`make env`, con los valores sin credenciales.
+
+<p align="center"><img src="docs/img/despliegue.png" alt="Despliegue: api, worker, postgres y redis en un compose; Chatwoot aparte; canales y sistemas del negocio afuera"></p>
+
+<p align="center"><em>Dónde corre cada cosa.</em></p>
+
+Para escalar el worker de verdad: `STORE_ADAPTER=postgres` y `QUEUE_ADAPTER=redis` (la cola de
+Redis reclama cada conversación con `SET NX PX` en un script Lua, así dos workers nunca se llevan
+la misma). Checklist de producción, checkpointer de Postgres y conexión con Chatwoot:
+[docs/deployment.md](docs/deployment.md).
+
+## Documentación
+
+| Documento | Contenido |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Capas hexagonales, mapa N1–N22 → módulos, el grafo de seis nodos, el ciclo de Chatwoot, un mensaje de punta a punta, eventos de auditoría |
+| [docs/adr/](docs/adr/) | Cinco decisiones registradas (puertos/adaptadores, grafo de seis nodos, Chatwoot aparte, MCP detrás de los hooks, plantilla de entorno fuera de `.env`) |
+| [docs/channels.md](docs/channels.md) | Agregar un canal; Chatwoot WhatsApp, Meta Cloud API, Twilio, IMAP/SMTP |
+| [docs/integrations.md](docs/integrations.md) | Puertos de CRM/ERP/Calendar/KnowledgeBase, HubSpot, mapeo del ERP REST, Google Calendar, base de conocimiento, servidores MCP, suite de conformidad |
+| [docs/permissions.md](docs/permissions.md) | Esquema de `config/permissions.yaml`, compuertas PRE/POST, flujo de aprobación, handoff, nombres de herramientas MCP |
+| [docs/observability.md](docs/observability.md) | Tipos de `AuditEvent`, dónde se guardan, LangSmith opt-in, endpoint de auditoría del admin |
+| [docs/deployment.md](docs/deployment.md) | Stack de compose, env → `.env`, checklist de producción, checkpointer de Postgres, escalado del worker, Chatwoot aparte |
+| [docs/video-walkthrough.md](docs/video-walkthrough.md) | Las seis partes del guion mapeadas a código y tests |
+| [docs/diagrams/](docs/diagrams/) | Fuentes HTML de las imágenes de este README y el tamaño de cada una |
+
+## Pruebas
+
+`make test` corre la suite unitaria, la suite de conformidad de puertos (`tests/contract/suite.py`,
+reusada por cada adaptador) y el trazado end-to-end M7 de
+`tests/integration/test_agent_conversation.py`. `make lint` (`ruff check .`) y `make typecheck`
+(`mypy src`, estricto) son las otras dos compuertas.
+
+## Preguntas que aparecen siempre
+
+**¿Chatwoot es obligatorio?**
+No. Sirve para tener bandeja compartida y para la conexión de WhatsApp, pero podés ir directo con
+la Cloud API de Meta (`WHATSAPP_META_ENABLED=true`) y dejar la bandeja apagada
+(`INBOX_ADAPTER=none`). Si no usás Chatwoot, el agente igual hace handoff: lo registra en la
+auditoría y avisa por el notificador. Lo que no se puede es tener los dos gateways de WhatsApp a
+la vez.
+
+**¿Funciona sin OpenAI?**
+Sí, con cualquier endpoint compatible: `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` y, si hace
+falta, `LLM_BASE_URL`. Y sin ninguna clave arranca igual: califica leads por heurística y deriva
+todo a una persona ([ver arriba](#qué-pasa-sin-clave-de-ia)).
+
+**¿Se puede conectar mi CRM?**
+Sí. Hay tres caminos: HubSpot (`CRM_ADAPTER=hubspot`), los contactos de Chatwoot como CRM
+(`CRM_ADAPTER=chatwoot`) o un adaptador propio que implemente el puerto `CRM` —cinco métodos— y
+se elija desde `config.py`. Lo mismo vale para el ERP (`rest` con mapeo YAML), la agenda (Google
+Calendar) y la base de conocimiento.
+
+**¿Qué pasa si una persona toma la conversación?**
+La conversación pasa a `open` y el worker la saltea: registra `{"skipped": "human_in_control"}` y
+confirma el lote sin llamar al agente, así el bot nunca habla encima de una persona. Cuando la
+persona la devuelve a `pending`, el próximo mensaje lo contesta el bot.
+
+### Si algo no anda
+
+- `make env` imprime `.env already exists, leaving it untouched`: es el comportamiento documentado;
+  editá o mové `.env` vos.
+- `ValueError: crm_adapter=hubspot requires hubspot_api_token` (o el equivalente de Chatwoot, ERP
+  REST, Google Calendar, Meta, Twilio o email): el selector y sus credenciales van juntos;
+  `Settings` falla rápido en vez de caer a otro adaptador.
+- El webhook responde `200` y no pasa nada: los payloads que no pasan la verificación de firma se
+  descartan a propósito (Meta y Twilio fallan cerrado si falta su secreto o token). Revisá
+  `CHATWOOT_WEBHOOK_SECRET`, `META_APP_SECRET` y `TWILIO_WEBHOOK_URL`.
+- `/admin/*` responde `404`: no está seteado `ADMIN_API_TOKEN`, así que la API de administración
+  queda escondida.
+- Una conversación nunca la contesta el agente: la tomó una persona (`status: open`); el worker la
+  saltea y confirma el lote con `{"skipped": "human_in_control"}`.
+- Dos workers con `QUEUE_ADAPTER=memory`: la cola y el store en memoria son de un solo proceso.
+  Usá `memory` para correr local y `redis`/`postgres` cuando escales.
+
+## Licencia
+
+Todavía no hay un archivo de licencia en el repo: agregá uno antes de distribuirlo fuera de tu
+organización.
