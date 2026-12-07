@@ -4,11 +4,11 @@
 :class:`Retention` computes the cutoff and asks :class:`RetentionPruner` to delete what
 is older. The worker runs it once a day.
 
-Stores expose deletion as an optional capability (``delete_older_than``), and an
-in-memory store has nothing durable to prune. The pruner therefore uses the optional
+Stores expose deletion as an optional capability (``delete_older_than``), and an in-
+memory store has nothing durable to prune. The pruner therefore uses the optional
 capability: a sink that exposes ``delete_older_than(cutoff)`` is pruned, any other sink
-is reported as skipped. That keeps the rule working with the Postgres adapters (where it matters) without widening a
-port for the in-memory ones.
+is reported as skipped. That keeps the rule working with the Postgres adapters (where it
+matters) without widening a port for the in-memory ones.
 """
 
 from __future__ import annotations
