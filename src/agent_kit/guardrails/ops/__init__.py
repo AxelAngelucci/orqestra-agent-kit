@@ -27,7 +27,14 @@ from agent_kit.guardrails.ops.error_alert import (
     ErrorAlert,
     error_alert_event,
 )
-from agent_kit.guardrails.ops.health import WorkerHealth, worker_health
+from agent_kit.guardrails.ops.health import (
+    DEFAULT_HEARTBEAT_SECONDS,
+    WorkerHealth,
+    heartbeat_event,
+    heartbeat_from_events,
+    heartbeat_is_fresh,
+    worker_health,
+)
 
 __all__ = [
     "ADMIN_AUTH",
@@ -35,6 +42,7 @@ __all__ = [
     "ADMIN_TOKEN_INVALID",
     "DEAD_LETTER",
     "DEAD_LETTER_NOTE",
+    "DEFAULT_HEARTBEAT_SECONDS",
     "ERROR_ALERT",
     "ERROR_RATE",
     "MAX_REQUEUE_REACHED",
@@ -44,5 +52,8 @@ __all__ = [
     "WorkerHealth",
     "dead_letter_event",
     "error_alert_event",
+    "heartbeat_event",
+    "heartbeat_from_events",
+    "heartbeat_is_fresh",
     "worker_health",
 ]

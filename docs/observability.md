@@ -18,7 +18,7 @@ class AuditEvent:
     duration_ms: int | None = None
 ```
 
-Seven types (`AuditEventType`):
+Eight types (`AuditEventType`):
 
 | Type | `data` | Emitted by |
 |---|---|---|
@@ -29,6 +29,7 @@ Seven types (`AuditEventType`):
 | `error` | `error`, `where`, optional `code` (`invalid_tool_result`, `tool_blocked`, `approval_rejected`, `approval_failed`, `reminder_missing_text`) | hooks, `node_verificar`, `node_herramienta`, `resume_approval`, `handle_job` |
 | `handoff` | `who`, `wants`, `stage_and_score`, `labels`, `suggested_next_step` | `node_persona`, and `resume_approval` when an approval is rejected or the approved call fails |
 | `approval` | `approval_id`, `tool`, `args`, `status`, `decided_by` | `node_herramienta`, `resume_approval` |
+| `guardrail` | exactly `guardrail`, `action`, `reason`, `severity`, plus the fields of the rule when it has its own (dead letter `attempts`, error alert `count`, the worker heartbeat snapshot) | `GuardrailPipeline.record` (every stage), the worker duties and `ops/health.py` |
 
 Nodes never build events by hand: they call the builders in
 `src/agent_kit/observability/events.py` (`message_event`, `decision_event`,
@@ -37,9 +38,10 @@ Nodes never build events by hand: they call the builders in
 
 The worker also audits on its own: a skipped batch is a `message` event with
 `{"skipped": "human_in_control", "count": n}`, a failed batch or job is an `error` event
-with `{"error": ..., "count": n}` or `{"error": ..., "job": id}`, and the notifier records
-a `handoff` event whose synthetic conversation has `channel_account_id="notifier"` and
-the recipient as `customer_id`.
+with `{"error": ..., "count": n}` or `{"error": ..., "job": id}`, the heartbeat is a
+`guardrail` event with `{"guardrail": "worker_health", "reason": "tick"…}`, and the
+notifier records a `handoff` event whose synthetic conversation has
+`channel_account_id="notifier"` and the recipient as `customer_id`.
 
 ## The recorder
 
@@ -59,12 +61,12 @@ the recipient as `customer_id`.
 
 | `STORE_ADAPTER` | Adapter | Storage | Read API |
 |---|---|---|---|
-| `memory` | `MemoryAuditLog` | `self.events: list[AuditEvent]` | `.events`, `query(conversation=…, event_type=…)`, `for_conversation(...)` |
-| `postgres` | `PostgresAuditLog` | table `audit_events` (`id`, `conversation_key`, `channel`, `channel_account_id`, `customer_id`, `inbox_conversation_id`, `type`, `data` JSONB, `at`, `duration_ms`) | `for_conversation(conversation, event_type=None)` |
+| `memory` | `MemoryAuditLog` | `self.events: list[AuditEvent]` | `.events`, `query(conversation=…, event_type=…)`, `for_conversation(...)`, `read_since(moment, event_type=None)` |
+| `postgres` | `PostgresAuditLog` | table `audit_events` (`id`, `conversation_key`, `channel`, `channel_account_id`, `customer_id`, `inbox_conversation_id`, `type`, `data` JSONB, `at`, `duration_ms`) | `for_conversation(conversation, event_type=None)`, `read_since(moment, event_type=None)` |
 
 The table is created by `PostgresDatabase.create_tables()` during `prepare_ports`, is
-indexed on `conversation_key` and `type`, and is append-only: nothing in the application
-updates or deletes an audit row.
+indexed on `conversation_key`, `type` and `at`, and is append-only except for the
+retention prune, which is the only code that deletes a row (`delete_older_than`).
 
 ## Admin audit endpoint
 
@@ -110,11 +112,64 @@ default) and replaces each match with `***`.
 
 `retention_days` (365 by default) is a data guardrail: the worker runs
 `RetentionPruner.prune(now)` once a day, deleting audit events and transcripts older than
-the cutoff. It uses the optional `delete_older_than(cutoff)` capability of a sink:
-adapters that expose it (the Postgres stores) are pruned, adapters that do not (the
-in-memory ones) are reported as skipped in the log line
-`retention pruned audit=… transcripts=… skipped=…`. A failed prune is logged and retried
-on the next tick; it never blocks the tick.
+the cutoff. It uses the optional `delete_older_than(cutoff)` capability of a sink, and
+both store families implement it:
+
+| Sink | What `delete_older_than(cutoff)` removes | Returns |
+|---|---|---|
+| `MemoryAuditLog` | the events recorded before `cutoff` | the number of events |
+| `MemoryConversationStore` | the conversations whose `updated_at` is before `cutoff`, transcripts included | the number of conversations |
+| `PostgresAuditLog` | `DELETE FROM audit_events WHERE at < cutoff` | the number of rows |
+| `PostgresConversationStore` | the messages and then the conversations with `updated_at < cutoff`, in one transaction | the number of conversations |
+
+The log line `retention pruned audit=… transcripts=… skipped=…` reports what happened; a
+sink without the capability (an in-test double, a custom adapter) is named in `skipped`
+instead of failing the prune. A failed prune is logged and retried on the next tick; it
+never blocks the tick.
+
+## The handoff review
+
+What the audit log knows about the human side, as a text report:
+
+```bash
+uv run python -m agent_kit.guardrails.evals.review --days 7
+```
+
+```
+Handoff review — last 7 days (since 2026-11-30T04:27:23+00:00)
+
+Handoffs: 12
+  requested      5
+  rate_limit     3
+  abuse          2
+  erp_availability 2
+
+Top customers (up to 5):
+  +5491155500000  3
+
+Video KPIs:
+  first response: 41.5 s on average over 8 conversations
+  unanswered outside hours: 2
+  leads waiting for a follow-up: 4
+  appointments kept: 3 of 5 reserved
+  conversion proxy (quote/closed stage): 2 conversations
+```
+
+Every number is derived from the events of the window (`--days`, 7 by default) and
+nothing else — the review reads the sink with `read_since` and computes in memory:
+
+| Section | How it is derived |
+|---|---|
+| Handoffs by reason | `handoff` events, grouped by `data.labels[1]` (`prompt_injection` → `injection`, `erp_unavailable` → `erp_availability`, `approval_*` → `approval`, the availability label → `availability`) |
+| Top customers | the same events, by `conversation.customer_id`; the synthetic conversations of the notifier (`channel_account_id: notifier`) and of the worker (`channel_account_id: worker`) are left out |
+| First response time | per conversation, the time between the first inbound `message` and the first outbound one after it, averaged |
+| Unanswered outside hours | inbound messages followed by a `decision` event with `what: team_hours` and no outbound reply afterwards (the availability rule took them) |
+| Leads waiting for a follow-up | conversations whose last message is inbound and that never reached a `handoff` event |
+| Appointments kept | successful `calendar_reserve` calls by `booking_id`, minus successful `calendar_cancel` calls |
+| Conversion proxy | conversations with a successful `erp_create_quote`/`erp_create_order`, or a `crm_set_stage` to `quote`/`closed`/`won`/`ganado`/`cerrado` |
+
+With `STORE_ADAPTER=postgres` the report reads `audit_events` from the database; with the
+memory adapter it reports an empty window (the in-memory log dies with the process).
 
 ## Logs
 
@@ -161,16 +216,30 @@ can use:
   "queue": {"depth": null, "debounce_seconds": 8.0, "batch_size": 20},
   "worker": {"last_tick_at": "2026-01-15T12:00:00+00:00",
              "last_error_at": "2026-01-15T11:59:00+00:00", "dead_letters": 0},
+  "worker_source": "process",
   "agent_service": true
 }
 ```
 
 `queue.depth` is reported only when the queue adapter exposes a `depth` capability
-(coroutine or integer attribute); otherwise it is `null`. `worker` is the heartbeat of
-`guardrails/ops/health.py::WorkerHealth`: the worker records every tick, every failed
-batch or job and every dead letter, and the gateway reads the same process-wide object
-(`build_app(..., health=WorkerHealth())` injects a fresh one in tests). In the compose
-topology the gateway and the worker are separate processes, so the heartbeat reflects the
-process that serves `/health`; the durable cross-process trail is the audit log.
+(coroutine or integer attribute); otherwise it is `null`.
+
+`worker` is the heartbeat of `guardrails/ops/health.py::WorkerHealth`, published twice:
+
+- **in process** — the worker records every tick, every failed batch or job and every
+  dead letter in the shared object, and `build_app(..., health=WorkerHealth())` injects a
+  fresh one in tests;
+- **in the audit log** — the worker persists the same snapshot as a `guardrail` event
+  with `guardrail: "worker_health"`, every `heartbeat_seconds` (30 s by default) and
+  immediately on an error (`reason: error`) or a dead letter (`reason: dead_letter`), so
+  the trail shows when the worker was alive and what it was doing.
+
+`worker_source` says where the reported snapshot came from. A heartbeat updated less than
+`HEARTBEAT_STALE_AFTER` (two minutes) ago is trusted (`process`); otherwise `/health`
+reads the last persisted one inside a one-hour lookback (`audit`), which is what makes the
+probe useful in the compose topology, where the API and the worker are separate
+processes. Without a stored snapshot either, the in-process view is reported as it stands
+(`process`). A Postgres audit log needs the `audit_events.at` index for that read, which
+the schema declares.
 `agent_service` reports whether the process finished wiring `build_runtime` (the FastAPI
 lifespan does that).

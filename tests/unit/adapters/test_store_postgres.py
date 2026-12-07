@@ -11,12 +11,18 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 from tests.contract import suite as conformance
+from tests.unit.contract.test_store_capabilities import (
+    check_optional_read_since,
+    check_optional_retention,
+    event,
+)
 
 from agent_kit.adapters.store.postgres import (
     PostgresApprovalStore,
@@ -31,11 +37,14 @@ from agent_kit.adapters.store.postgres import (
     metadata,
     scheduled_jobs,
 )
-from agent_kit.domain import AuditEventType, ConversationRef
+from agent_kit.domain import AuditEvent, AuditEventType, ConversationRef
 from agent_kit.ports import ApprovalStore, AuditLog, ConversationStore, Scheduler
 
 TEST_DSN = os.environ.get("TEST_POSTGRES_DSN", "")
 requires_postgres = pytest.mark.skipif(not TEST_DSN, reason="TEST_POSTGRES_DSN is not set")
+
+NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+OLD = NOW - timedelta(days=400)
 
 
 def test_postgres_adapters_satisfy_their_ports() -> None:
@@ -146,3 +155,70 @@ async def test_scheduler_conformance(database: PostgresDatabase) -> None:
     await conformance.check_scheduler(scheduler, _ref())
 
     assert await scheduler.due(conformance.NOW) == [], "claimed jobs are deleted"
+
+
+@requires_postgres
+async def test_audit_log_deletes_only_the_events_older_than_the_cutoff(
+    database: PostgresDatabase,
+) -> None:
+    ref = _ref()
+    log = PostgresAuditLog(database)
+    await log.record(event(f"audit-old-{RUN_TAG}", ref, at=OLD))
+    await log.record(event(f"audit-new-{RUN_TAG}", ref, at=NOW))
+
+    deleted = await check_optional_retention(log, cutoff=NOW - timedelta(days=365))
+
+    assert deleted == 1
+    remaining = await log.for_conversation(ref)
+    assert [audit_event.id for audit_event in remaining] == [f"audit-new-{RUN_TAG}"]
+
+
+@requires_postgres
+async def test_audit_log_reads_the_events_since_a_moment(database: PostgresDatabase) -> None:
+    ref = _ref()
+    log = PostgresAuditLog(database)
+    await log.record(event(f"audit-old-{RUN_TAG}", ref, at=OLD))
+    await log.record(event(f"audit-new-{RUN_TAG}", ref, at=NOW))
+    await log.record(
+        AuditEvent(
+            id=f"audit-error-{RUN_TAG}",
+            conversation=ref,
+            type=AuditEventType.ERROR,
+            data={"error": "boom"},
+            at=NOW,
+        )
+    )
+
+    events = await check_optional_read_since(
+        log,
+        moment=NOW,
+        expected_ids=(f"audit-error-{RUN_TAG}", f"audit-new-{RUN_TAG}"),
+    )
+    errors = await log.read_since(NOW, event_type=AuditEventType.ERROR)
+
+    assert events is not None
+    assert [audit_event.id for audit_event in errors] == [f"audit-error-{RUN_TAG}"]
+
+
+@requires_postgres
+async def test_conversation_store_deletes_only_the_old_transcripts(
+    database: PostgresDatabase,
+) -> None:
+    store = PostgresConversationStore(database)
+    old, new = _ref(), _ref()
+    await store.append_history(old, [conformance.make_inbound(old, "old-1")])
+    await store.append_history(new, [conformance.make_inbound(new, "new-1")])
+    async with database.engine.begin() as connection:
+        await connection.execute(
+            update(conversations)
+            .where(conversations.c.conversation_key == old.key)
+            .values(updated_at=OLD)
+        )
+
+    deleted = await check_optional_retention(store, cutoff=NOW - timedelta(days=365))
+
+    assert deleted == 1
+    assert await store.get(old) is None
+    stored_new = await store.get(new)
+    assert stored_new is not None
+    assert [message.id for message in stored_new.history] == ["new-1"]

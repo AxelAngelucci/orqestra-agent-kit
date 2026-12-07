@@ -3,9 +3,12 @@
 Routes
 ------
 ``GET /health``
-    Adapter selection, enabled channels and queue depth. Queue depth is reported
-    when the ``Queue`` adapter exposes an optional ``depth`` capability (a coroutine
-    or an integer attribute); otherwise it is ``null``.
+    Adapter selection, enabled channels, queue depth and the worker heartbeat. Queue
+    depth is reported when the ``Queue`` adapter exposes an optional ``depth``
+    capability (a coroutine or an integer attribute); otherwise it is ``null``. The
+    heartbeat comes from the process this app runs in; when it is absent or stale the
+    last snapshot persisted in the audit log is reported instead, and
+    ``worker_source`` says which of the two answered (``process`` or ``audit``).
 ``POST /webhooks/{channel}``
     Generic receiver for every channel in ``ports.channels``: reads the raw body,
     calls ``gateway.parse_inbound(body, headers)`` and enqueues the message. It always
@@ -36,6 +39,7 @@ import inspect
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -47,8 +51,15 @@ from agent_kit.domain import Approval, AuditEvent, Channel
 from agent_kit.guardrails.base import PERMIT
 from agent_kit.guardrails.data.pii_masking import install_pii_masking
 from agent_kit.guardrails.ops.admin_auth import ADMIN_DISABLED, AdminAuthorization
-from agent_kit.guardrails.ops.health import WorkerHealth, worker_health
-from agent_kit.ports import ChannelGateway, Ports
+from agent_kit.guardrails.ops.health import (
+    HEARTBEAT_LOOKBACK,
+    HEARTBEAT_STALE_AFTER,
+    WorkerHealth,
+    heartbeat_is_fresh,
+    latest_heartbeat,
+    worker_health,
+)
+from agent_kit.ports import AuditLog, ChannelGateway, Ports
 
 logger = logging.getLogger(__name__)
 
@@ -96,12 +107,15 @@ def build_app(
     agent_service: AgentServiceProtocol | None = None,
     *,
     health: WorkerHealth | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app for one wired set of ports.
 
     ``health`` is the worker heartbeat the process shares; tests inject a fresh one so
     the response is deterministic. Without it the process-wide status object is read.
+    ``clock`` lets a test pin the instant ``/health`` uses to call that heartbeat stale.
     """
+    now_of: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -121,7 +135,8 @@ def build_app(
 
     @app.get("/health")
     async def health_check() -> dict[str, Any]:
-        """Report the wired adapters, the enabled channels and the queue depth."""
+        """Report the wired adapters, the channels, the queue depth and the heartbeat."""
+        worker, source = await _worker_health(app.state.health, ports.audit, now_of())
         return {
             "status": "ok",
             "adapters": {
@@ -139,7 +154,8 @@ def build_app(
                 "debounce_seconds": settings.queue_debounce_seconds,
                 "batch_size": settings.queue_batch_size,
             },
-            "worker": app.state.health.snapshot(),
+            "worker": worker,
+            "worker_source": source,
             "agent_service": agent_service is not None,
         }
 
@@ -226,6 +242,26 @@ def _webhook_ack(channel: Channel) -> Response:
     if channel is Channel.WHATSAPP:
         return Response(status_code=200, content=b"")
     return JSONResponse({"status": "ok"})
+
+
+async def _worker_health(
+    in_process: WorkerHealth,
+    audit: AuditLog,
+    now: datetime,
+) -> tuple[dict[str, Any], str]:
+    """The heartbeat ``/health`` reports, and where it came from.
+
+    A fresh in-process tick is authoritative. When there is none (a gateway that never
+    ran a worker) or it is stale, the last snapshot in the audit log is reported
+    instead: that is the only cross-process heartbeat the compose topology has. Without
+    a stored snapshot either, the in-process view is reported as it stands.
+    """
+    if heartbeat_is_fresh(in_process, now=now, max_age=HEARTBEAT_STALE_AFTER):
+        return in_process.snapshot(), "process"
+    stored = await latest_heartbeat(audit, now=now, lookback=HEARTBEAT_LOOKBACK)
+    if stored is not None:
+        return stored.snapshot(), "audit"
+    return in_process.snapshot(), "process"
 
 
 async def _queue_depth(queue: object) -> int | None:

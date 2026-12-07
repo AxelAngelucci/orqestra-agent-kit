@@ -353,6 +353,56 @@ def build_ports(settings: Settings, *, http: httpx.AsyncClient | None = None) ->
     return ports
 
 
+def build_eval_ports(settings: Settings, *, knowledge_dir: str | Path | None = None) -> Ports:
+    """Wire the credential-free adapters one evaluation case runs on.
+
+    The evals lane (``agent_kit.guardrails.evals``) needs deterministic adapters, no
+    connection and a knowledge folder it controls (that is how the poisoned-document
+    case plants a wrong price), so this is the narrow entry point it uses instead of the
+    deployment wiring. Every adapter is the in-memory one; ``settings.erp_adapter`` still
+    decides whether the case has an ERP at all (``none`` wires the adapter that refuses
+    every read, exactly like a deployment without one).
+
+    Args:
+        settings: settings of the case (business content, guardrails, ERP selection).
+        knowledge_dir: folder of the planted documents; the business one when omitted.
+
+    Returns:
+        One in-memory implementation per port, with no inbox and no channel.
+    """
+    audit = MemoryAuditLog()
+    erp: ERP = NoERP() if settings.erp_adapter is ErpAdapter.NONE else MemoryERP(load_erp_data())
+    knowledge = (
+        Path(knowledge_dir)
+        if knowledge_dir is not None
+        else Path(settings.business_config_dir) / KNOWLEDGE_SUBDIR
+    )
+    return Ports(
+        crm=MemoryCRM(),
+        erp=erp,
+        calendar=MemoryCalendar(),
+        knowledge=InMemoryKnowledgeBase(knowledge, settings=settings),
+        store=MemoryConversationStore(),
+        queue=MemoryQueue(),
+        audit=audit,
+        approvals=MemoryApprovalStore(),
+        scheduler=MemoryScheduler(),
+        notifier=LoggingNotifier(audit),
+        channels={},
+        inbox=None,
+    )
+
+
+def build_audit_log(settings: Settings) -> AuditLog:
+    """Wire only the audit sink of ``settings`` (the handoff review reads it).
+
+    Nothing connects here: the Postgres adapter opens its pool on first use.
+    """
+    if settings.store_adapter is StoreAdapter.POSTGRES:
+        return PostgresAuditLog(PostgresDatabase(settings.postgres_dsn))
+    return MemoryAuditLog()
+
+
 async def prepare_ports(ports: Ports) -> None:
     """Run the one-time asynchronous setup the wired adapters need.
 
@@ -463,6 +513,8 @@ def _secret(value: SecretStr | None) -> str:
 __all__ = [
     "aclose_http_client",
     "aclose_runtime",
+    "build_audit_log",
+    "build_eval_ports",
     "build_ports",
     "build_runtime",
     "prepare_ports",

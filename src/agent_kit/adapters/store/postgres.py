@@ -90,7 +90,7 @@ audit_events = Table(
     Column("inbox_conversation_id", String(255), nullable=True),
     Column("type", String(32), nullable=False, index=True),
     Column("data", JSONB, nullable=False),
-    Column("at", DateTime(timezone=True), nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False, index=True),
     Column("duration_ms", Integer, nullable=True),
 )
 
@@ -256,6 +256,29 @@ class PostgresConversationStore:
             grouped[str(message_row["conversation_key"])].append(message_row)
         return [_conversation(row, grouped.get(str(row["conversation_key"]), [])) for row in rows]
 
+    async def delete_older_than(self, cutoff: datetime) -> int:
+        """Delete the conversations untouched since before ``cutoff`` and their messages.
+
+        Both deletes share one transaction, so a prune never leaves a transcript
+        without its conversation row. Returns the number of conversations removed.
+        """
+        async with self.database.engine.begin() as connection:
+            stale = select(conversations.c.conversation_key).where(
+                conversations.c.updated_at.is_not(None), conversations.c.updated_at < cutoff
+            )
+            keys = list((await connection.execute(stale)).scalars().all())
+            if not keys:
+                return 0
+            await connection.execute(
+                delete(conversation_messages).where(
+                    conversation_messages.c.conversation_key.in_(keys)
+                )
+            )
+            result = await connection.execute(
+                delete(conversations).where(conversations.c.conversation_key.in_(keys))
+            )
+        return int(result.rowcount or 0)
+
 
 class PostgresAuditLog:
     """``AuditLog`` on Postgres, with a filtered read for the admin views."""
@@ -293,6 +316,36 @@ class PostgresAuditLog:
         async with self.database.engine.connect() as connection:
             rows = (await connection.execute(statement)).mappings().all()
         return [_audit_event(row) for row in rows]
+
+    async def read_since(
+        self,
+        moment: datetime,
+        *,
+        event_type: AuditEventType | None = None,
+    ) -> list[AuditEvent]:
+        """Events recorded at or after ``moment``, oldest first, optionally by type.
+
+        The read side of the sink: ``GET /health`` finds the last persisted worker
+        heartbeat with it and the handoff review reads the window of a report.
+        """
+        statement = (
+            select(audit_events)
+            .where(audit_events.c.at >= moment)
+            .order_by(audit_events.c.at, audit_events.c.id)
+        )
+        if event_type is not None:
+            statement = statement.where(audit_events.c.type == event_type.value)
+        async with self.database.engine.connect() as connection:
+            rows = (await connection.execute(statement)).mappings().all()
+        return [_audit_event(row) for row in rows]
+
+    async def delete_older_than(self, cutoff: datetime) -> int:
+        """Delete the events recorded before ``cutoff`` (retention duty)."""
+        async with self.database.engine.begin() as connection:
+            result = await connection.execute(
+                delete(audit_events).where(audit_events.c.at < cutoff)
+            )
+        return int(result.rowcount or 0)
 
 
 class PostgresApprovalStore:

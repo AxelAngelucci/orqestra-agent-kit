@@ -29,7 +29,12 @@ from agent_kit.domain import (
     InboundMessage,
 )
 from agent_kit.guardrails.loader import GuardrailsConfig
-from agent_kit.guardrails.ops.health import WorkerHealth
+from agent_kit.guardrails.ops.health import (
+    HEARTBEAT_ERROR,
+    HEARTBEAT_TICK,
+    WORKER_HEALTH,
+    WorkerHealth,
+)
 from agent_kit.ports import Ports
 from agent_kit.worker.runtime import Worker
 
@@ -136,6 +141,7 @@ def worker(
     guardrails: GuardrailsConfig | None = None,
     clock: Clock | None = None,
     health: WorkerHealth | None = None,
+    heartbeat_seconds: float | None = None,
 ) -> Worker:
     return Worker(
         Settings(_env_file=None),
@@ -146,6 +152,7 @@ def worker(
         guardrails=guardrails or GuardrailsConfig(),
         clock=clock or Clock(),
         health=health or WorkerHealth(),
+        heartbeat_seconds=heartbeat_seconds,
     )
 
 
@@ -287,3 +294,60 @@ class TestHeartbeat:
         assert snapshot["last_tick_at"] == NOW.isoformat()
         assert snapshot["last_error_at"] == NOW.isoformat()
         assert snapshot["dead_letters"] == 0
+
+
+def heartbeats(audit: MemoryAuditLog) -> list[dict[str, Any]]:
+    """The persisted ``worker_health`` snapshots, in recording order."""
+    return [
+        dict(event.data)
+        for event in audit.events
+        if event.type is AuditEventType.GUARDRAIL and event.data.get("guardrail") == WORKER_HEALTH
+    ]
+
+
+class TestHeartbeatPersistence:
+    async def test_a_tick_publishes_the_snapshot_to_the_audit_log(self) -> None:
+        audit = MemoryAuditLog()
+        ports = build_ports(audit=audit)
+        runner = worker(ports, FailingAgent())
+
+        await runner.run_once()
+
+        published = heartbeats(audit)
+        assert len(published) == 1
+        assert published[0]["reason"] == HEARTBEAT_TICK
+        assert published[0]["last_tick_at"] == NOW.isoformat()
+
+    async def test_the_beat_respects_the_configured_interval(self) -> None:
+        audit = MemoryAuditLog()
+        ports = build_ports(audit=audit)
+        clock = Clock()
+        runner = worker(ports, FailingAgent(), clock=clock, heartbeat_seconds=60.0)
+
+        await runner.run_once()
+        await runner.run_once()
+
+        assert len(heartbeats(audit)) == 1
+
+        clock.value = NOW + timedelta(seconds=61)
+        await runner.run_once()
+
+        assert len(heartbeats(audit)) == 2
+
+    async def test_a_failed_batch_publishes_an_error_heartbeat_at_once(self) -> None:
+        audit = MemoryAuditLog()
+        ports = build_ports(audit=audit)
+        conversation = ref()
+        await ports.queue.enqueue(conversation, inbound(conversation))
+        runner = worker(
+            ports,
+            FailingAgent(),
+            guardrails=GuardrailsConfig(error_rate_threshold=100),
+            heartbeat_seconds=3600.0,
+        )
+
+        await runner.run_once()
+
+        published = heartbeats(audit)
+        assert next(snapshot["reason"] for snapshot in published) == HEARTBEAT_ERROR
+        assert published[0]["last_error_at"] == NOW.isoformat()

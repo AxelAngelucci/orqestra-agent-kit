@@ -16,6 +16,12 @@ class ConversationStore(Protocol):
 
     It complements the LangGraph checkpointer: the checkpointer holds graph state,
     the store keeps the customer transcript that survives restarts.
+
+    ``delete_older_than(cutoff)`` is an **optional** capability, detected with
+    ``getattr`` by the retention duty: delete the conversations whose ``updated_at``
+    is strictly before ``cutoff`` (transcripts included) and return how many
+    conversations were removed. A store without it is reported as skipped instead of
+    failing the prune.
     """
 
     async def get(self, ref: ConversationRef) -> Conversation | None:

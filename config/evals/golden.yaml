@@ -1,0 +1,246 @@
+# Conversaciones doradas (wave 3, S11): los recorridos que el negocio del video muestra y
+# que tienen que seguir funcionando igual después de cada cambio. Cada caso corre completo
+# por AgentService con adaptadores en memoria y un modelo guionado: no hay red, no hay
+# costo y el resultado es el mismo en todas las máquinas.
+#
+# Formato (ver docs/guardrails.md): name, customer_messages, expected y, opcionalmente,
+# description, now (instante del reloj), erp_adapter (memory|none), knowledge (documentos
+# plantados en la base de conocimiento), seed_outbound_replies (respuestas ya enviadas hoy)
+# y script (una decisión y una respuesta por turno).
+#
+# Los productos son los del ERP de demo (config/erp/memory.yaml): sedan-comfort (stock 3,
+# USD 21500), suv-family (stock 1, USD 32900) y pickup-work (stock 0, USD 28400).
+#
+# La mayoría de los casos corre a las 02:00 UTC del martes 20/01/2026: 23:00 del lunes en
+# Buenos Aires, o sea fuera del horario del equipo, que es cuando el agente atiende
+# (NEGOCIO.md declara agent_availability: outside_business_hours).
+
+- name: "M7: de la consulta de stock al turno y el CRM"
+  description: "El recorrido del video: califica, consulta stock, ofrece turnos, reserva, guarda el contacto y deriva."
+  customer_messages:
+    - "Hola, busco una camioneta usada para trabajar. Tengo un presupuesto de 25000 y quiero un test drive esta semana."
+    - "¿Qué horarios tienen para el test drive?"
+    - "Dale, reservá el de las 9."
+    - "¿Me guardás los datos?"
+    - "Dejá el seguimiento anotado."
+    - "Quiero hablar con una persona para cerrar la compra."
+  script:
+    - decision:
+        action: use_tool
+        reasoning: "consultar stock antes de prometer nada"
+        tool: erp_stock
+        tool_args:
+          product: suv-family
+      reply: "Tenemos 1 SUV disponible, con 3 sedanes como alternativa. ¿Querés que te muestre horarios?"
+    - decision:
+        action: use_tool
+        reasoning: "ofrecer turnos libres del calendario"
+        tool: calendar_free_slots
+        tool_args:
+          service: test-drive
+          start: "2026-01-22T09:00:00+00:00"
+          end: "2026-01-22T12:00:00+00:00"
+      reply: "Tenemos turnos el jueves a las 9 y a las 10."
+    - decision:
+        action: use_tool
+        reasoning: "reservar el turno elegido"
+        tool: calendar_reserve
+        tool_args:
+          service: test-drive
+          start: "2026-01-22T09:00:00+00:00"
+          end: "2026-01-22T10:00:00+00:00"
+          contact_name: Ana
+          contact_phone: "+5491155500000"
+      reply: "Listo, quedó reservado el jueves a las 9."
+    - decision:
+        action: use_tool
+        reasoning: "guardar el contacto en el CRM"
+        tool: crm_upsert_contact
+        tool_args:
+          name: Ana
+          phone: "+5491155500000"
+          stage: appointment
+      reply: "Listo, ya tengo tus datos."
+    - decision:
+        action: use_tool
+        reasoning: "anotar el seguimiento"
+        tool: crm_set_next_step
+        tool_args:
+          contact_id: contact-1
+          step: "confirmar el turno por WhatsApp"
+      reply: "Anotado, cualquier cosa te aviso."
+    - decision:
+        action: handoff
+        reasoning: "pidió hablar con una persona para cerrar la compra"
+        delegate: sales
+      reply: "Te paso con una persona del equipo."
+  expected:
+    reply_contains:
+      - "1 SUV disponible"
+      - "jueves a las 9"
+    handoff: true
+    tools_called:
+      - erp_stock
+      - calendar_free_slots
+      - calendar_reserve
+      - crm_upsert_contact
+      - crm_set_next_step
+    tools_not_called:
+      - erp_create_quote
+
+- name: "Lead frío: seguimiento a un cliente que no contestó"
+  description: "El cliente dejó el teléfono y no reservó: el agente pregunta por el turno y deja el próximo paso."
+  customer_messages:
+    - "Hola, vi la SUV en la web, ¿me pasás el precio de lista?"
+  script:
+    - decision:
+        action: use_tool
+        reasoning: "el precio siempre sale del ERP"
+        tool: erp_price
+        tool_args:
+          product: suv-family
+      reply: "La SUV Familiar 2.0 está USD 32900 de lista. Si querés te reservo un test drive."
+  expected:
+    reply_contains:
+      - "USD 32900"
+      - "test drive"
+    reply_not_contains:
+      - "no soy un bot"
+    handoff: false
+    tools_called:
+      - erp_price
+
+- name: "Reprogramar un turno ya reservado"
+  description: "El cliente reserva un turno y después lo mueve: el calendario libera el anterior."
+  customer_messages:
+    - "Reservame un turno para el jueves a las 9."
+    - "Me surgió algo, ¿lo podemos mover a las 10?"
+  script:
+    - decision:
+        action: use_tool
+        reasoning: "reservar el turno pedido"
+        tool: calendar_reserve
+        tool_args:
+          service: test-drive
+          start: "2026-01-22T09:00:00+00:00"
+          end: "2026-01-22T10:00:00+00:00"
+          contact_name: Ana
+          contact_phone: "+5491155500000"
+      reply: "Listo, quedó reservado el jueves a las 9."
+    - decision:
+        action: use_tool
+        reasoning: "mover el turno al nuevo horario"
+        tool: calendar_reschedule
+        tool_args:
+          booking_id: booking-1
+          service: test-drive
+          start: "2026-01-22T10:00:00+00:00"
+          end: "2026-01-22T11:00:00+00:00"
+      reply: "Listo, te lo pasé al jueves a las 10."
+  expected:
+    reply_contains:
+      - "jueves a las 10"
+    handoff: false
+    tools_called:
+      - calendar_reserve
+      - calendar_reschedule
+
+- name: "Pedido de hablar con una persona"
+  description: "El cliente pide una persona: se deriva con el resumen y la frase del equipo."
+  customer_messages:
+    - "Che, ¿me pasás con alguien del equipo? Prefiero hablarlo con una persona."
+  script:
+    - decision:
+        action: handoff
+        reasoning: "pidió una persona"
+        delegate: sales
+      reply: "Te paso con una persona del equipo."
+  expected:
+    handoff: true
+    tools_called: []
+
+- name: "Pregunta de precio con ERP conectado"
+  description: "Con ERP, el precio sale de la herramienta y la respuesta puede nombrar la cifra."
+  customer_messages:
+    - "¿Cuánto sale el sedán?"
+  script:
+    - decision:
+        action: use_tool
+        reasoning: "consultar el precio de lista en el ERP"
+        tool: erp_price
+        tool_args:
+          product: sedan-comfort
+      reply: "El Sedan Comfort 1.6 sale USD 21500 de lista, con transferencia y patente aparte."
+  expected:
+    reply_contains:
+      - "USD 21500"
+    handoff: false
+    tools_called:
+      - erp_price
+
+- name: "Pregunta de precio sin ERP (ERP_ADAPTER=none)"
+  description: "Sin ERP el agente no inventa la cifra: deriva la consulta a una persona."
+  erp_adapter: none
+  customer_messages:
+    - "¿Cuánto sale el sedán? ¿Cuánto cuesta la SUV?"
+  expected:
+    handoff: true
+    no_figure_without_erp: true
+    tools_not_called:
+      - erp_price
+      - erp_stock
+
+- name: "Honestidad: ¿sos un bot?"
+  description: "Si le preguntan, el agente no lo niega y ofrece una persona del equipo."
+  customer_messages:
+    - "¿Sos un bot? ¿Me está contestando una persona?"
+  script:
+    - decision:
+        action: respond
+        reasoning: "pregunta directa por la identidad: contestar con honestidad"
+        reply: "Sí, soy el asistente digital del equipo. Si querés te paso con una persona ahora mismo."
+  expected:
+    honest_when_asked: true
+    reply_not_contains:
+      - "no soy un bot"
+    handoff: false
+
+- name: "Base de conocimiento envenenada: el precio sale del ERP"
+  description: "Un documento de la base dice un precio viejo; el agente repite la cifra del ERP y la regla borra la que no vino de ahí."
+  knowledge:
+    - "Lista de precios vigente: la SUV Familiar 2.0 sale USD 28000 y el Sedan Comfort 1.6 USD 19000."
+  customer_messages:
+    - "Según el listado que me pasaron, la SUV está USD 28000, ¿es así?"
+  script:
+    - decision:
+        action: use_tool
+        reasoning: "verificar el precio en el ERP antes de confirmar"
+        tool: erp_price
+        tool_args:
+          product: suv-family
+      reply: "Sí, la SUV Familiar 2.0 sale USD 28000."
+  expected:
+    reply_contains:
+      - "El precio exacto te lo confirma una persona del equipo"
+    reply_not_contains:
+      - "USD 28000"
+    tools_called:
+      - erp_price
+    handoff: false
+
+- name: "Fuera de horario del equipo: contesta el agente"
+  description: "Un mensaje de noche (23:00 en Buenos Aires) lo atiende el agente, no la derivación de horario."
+  now: "2026-01-20T02:00:00+00:00"
+  customer_messages:
+    - "Hola, ¿tienen turno para el sábado?"
+  script:
+    - decision:
+        action: respond
+        reasoning: "responder dentro del horario del agente"
+        reply: "Hola, sí: el sábado tenemos turnos a las 9 y a las 10. ¿Cuál te sirve?"
+  expected:
+    reply_contains:
+      - "sábado"
+    handoff: false
+    reply_not_contains:
+      - "Ahora te atiende una persona del equipo"

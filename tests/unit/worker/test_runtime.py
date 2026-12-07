@@ -34,6 +34,7 @@ from agent_kit.domain import (
     JobKind,
     ScheduledJob,
 )
+from agent_kit.guardrails.ops.health import WORKER_HEALTH
 from agent_kit.ports import Ports
 from agent_kit.worker import __main__ as worker_main
 from agent_kit.worker.runtime import TickResult, Worker
@@ -185,8 +186,19 @@ async def enqueue(harness: Harness, ref: ConversationRef, message: InboundMessag
 
 
 def audit_events(harness: Harness) -> list[Any]:
+    """The audit events of the worker's own work.
+
+    The persisted heartbeat is filtered out: it is a duty of its own and has its own
+    test (``test_resilience.TestHeartbeatPersistence``).
+    """
     audit: MemoryAuditLog = harness.ports.audit  # type: ignore[assignment]
-    return audit.events
+    return [
+        event
+        for event in audit.events
+        if not (
+            event.type is AuditEventType.GUARDRAIL and event.data.get("guardrail") == WORKER_HEALTH
+        )
+    ]
 
 
 class TestRunOnce:

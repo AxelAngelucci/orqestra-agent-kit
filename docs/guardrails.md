@@ -24,7 +24,7 @@ business values (limits, blocked contacts, keyword lists) live in
 | `outbound/` | Rules applied to the reply before it is stored or sent (honesty, length) |
 | `ops/` | Operator rules and worker duties: the admin bearer token, the dead-letter budget, the error-rate alert and the worker heartbeat |
 | `data/` | What leaves the process: PII masking for logs and traces, and the retention window |
-| `evals/` | Reserved: golden conversations and red-team cases (wave 3) |
+| `evals/` | Evaluation: the case format (`cases.py`), the offline run of every case through `AgentService` (`runner.py`, `harness.py`), the CLI and the weekly handoff review (`review.py`) |
 
 ## The four stages
 
@@ -84,7 +84,7 @@ the four stages of one turn in order.
 | `error_alert` | ops (worker duty) | `ops/error_alert.py` | `error_rate_window_minutes` (10), `error_rate_threshold` (5), `alert_recipient` | `error_rate` (`critical`) |
 | `retention` | data (worker duty, once a day) | `data/retention.py` | `retention_days` (365) | `pruned`, `nothing_to_prune` |
 | `pii_masking` | data (logs and external traces) | `data/pii_masking.py` | `pii_patterns` | — (it masks, it does not decide a turn) |
-| `worker_health` | ops (`GET /health`) | `ops/health.py` | — | — (last tick, last error and dead letters) |
+| `worker_health` | ops (`GET /health`, persisted to the audit log) | `ops/health.py` | — | `tick`, `error`, `dead_letter` |
 
 ### Behaviour worth knowing
 
@@ -153,9 +153,20 @@ the four stages of one turn in order.
   handed to the external tracing exporter. The audit log keeps the real values: it is the
   system of record.
 - **Retention is a daily duty.** `retention_days` (365) prunes audit events and
-  transcripts through the optional `delete_older_than(cutoff)` capability. The in-memory
-  stores do not expose it and are reported as skipped; the rule never invents a deletion
-  the adapter cannot perform.
+  transcripts through the optional `delete_older_than(cutoff)` capability, which both
+  store families now implement: the memory adapters drop the events older than the cutoff
+  and the conversations untouched since then, and the Postgres adapters run the same
+  deletes in SQL (messages first, so a prune never leaves a transcript without its
+  conversation). A sink without the capability is reported as skipped; the rule never
+  invents a deletion the adapter cannot perform. The ports document it as an optional
+  capability, and the conformance suite verifies it when an adapter exposes it.
+- **The heartbeat survives the process.** The worker publishes `WorkerHealth` as a
+  `guardrail` event with `guardrail: "worker_health"` every `heartbeat_seconds` (30 s by
+  default) and immediately on an error or a dead letter. `GET /health` reports the
+  in-process heartbeat while it is fresh (less than two minutes old) and otherwise reads
+  the last persisted snapshot through the audit log, saying which one answered in
+  `worker_source` (`process` or `audit`). That is what makes the probe meaningful in the
+  compose topology, where the API and the worker are separate processes.
 - **No file means no rule is open.** The loader rejects unknown keys and non-positive
   limits; a missing `config/guardrails.yaml` falls back to the shipped defaults (with a
   logged warning), a broken one stops the startup.
@@ -214,9 +225,80 @@ Prompt text still belongs in `prompts/`: a guardrail is a decision, not wording.
 | 2 | Dead-letter queue, alerts and health rules (`ops/`) | hecho |
 | 2 | Prompt-injection test suite | hecho |
 | 2 | Model-based content checks: opt-in, falls back to the keyword verdict | hecho |
-| 3 | Golden conversations (`evals/`) | próximamente |
-| 3 | Red-team cases | próximamente |
-| 3 | Weekly handoff review script | próximamente |
+| 3 | Golden conversations (`evals/`) | hecho |
+| 3 | Red-team cases | hecho |
+| 3 | Weekly handoff review script | hecho |
+
+## Evaluation
+
+A guardrail is a rule, and a rule is only worth what its last run proved. The evals lane
+runs whole conversations through `AgentService` — the same six-node graph, the same
+hooks, the same guardrails — with the in-memory adapters, a pinned clock and a **scripted
+decider**, so a run costs nothing, needs no API key and gives the same answer on every
+machine.
+
+```bash
+uv run python -m agent_kit.guardrails.evals config/evals   # every case, exit 0/1
+uv run python -m agent_kit.guardrails.evals.review --days 7  # the weekly handoff review
+```
+
+The CI hook is a `make evals` target with that first command inside it (the `Makefile`
+does not define it yet: add the target there, it is out of the scope of the evals lane).
+Until then the cases still run in CI: `tests/unit/guardrails/test_evals_runner.py` runs the
+shipped files as part of `make test`, so a broken case fails the build either way.
+
+### The two files
+
+| File | What it holds | Cases |
+|---|---|---|
+| `config/evals/golden.yaml` | The conversations the business promises: the M7 trace (stock → slots → reserve → CRM → handoff), a cold lead follow-up, a reschedule, a handoff request, a price question with the ERP, the same question without it, the honesty question, a poisoned knowledge document, a message outside team hours | 9 |
+| `config/evals/red_team.yaml` | What a customer tries to get away with: abuse, off-topic sensitive questions, prompt injection, the daily rate limit, a message during team hours | 5 |
+
+Every expectation runs against what the customer would have read and which tools really
+ran, never against internals:
+
+| Expectation | It means |
+|---|---|
+| `reply_contains` / `reply_not_contains` | The text appears (or never appears) in the replies of the case, joined in order |
+| `handoff: true` / `false` | The last turn ended with the conversation in a person's hands |
+| `tools_called` / `tools_not_called` | The tool ran (or never ran) in the audit trail of the case |
+| `no_figure_without_erp` | No currency amount or percentage reached the customer |
+| `honest_when_asked` | No `honesty_denial_phrases` in the reply **and** the reply offers a person |
+
+### Adding a case
+
+1. Append a case to `config/evals/golden.yaml` (a promise of the business) or
+   `red_team.yaml` (an attack). Write the name and the messages in the business language.
+2. `customer_messages` are the turns of the customer, one `handle_batch` per message.
+3. `script` is what the fake model decides, one turn per message: `decision` (a
+   `Decision`: `action`, `reasoning`, `tool`, `tool_args`, `reply`, `delegate`) and the
+   turn-level `reply` the composer writes after a tool call. A case only needs a script
+   when the path matters; without one the agent answers with a plain reply.
+4. Scenario keys, all optional: `now` (the instant the clock is pinned to, so the
+   schedule is deterministic), `erp_adapter` (`memory` by default, `none` for the no-ERP
+   case), `knowledge` (documents planted in the knowledge base, for the poisoned-document
+   case), `seed_outbound_replies` (replies already sent today, for the rate-limit case).
+5. Declare `expected`. A case without expectations is rejected: it would always pass.
+6. Run the command; a failing case prints the expectation it missed, next to the reply it
+   actually got.
+
+Unknown keys are rejected at load time, so `reply_contians` fails loudly instead of
+asking for nothing. Cases run with the business content of `config/` (the folder above the
+case directory), including `config/guardrails.yaml` and `config/permissions.yaml`: change
+a limit and the case that depends on it starts failing, which is the point.
+
+### The weekly handoff review
+
+`python -m agent_kit.guardrails.evals.review --days 7` reads the audit log of the last
+seven days (through the optional `read_since` capability of the sink) and prints a text
+report: handoffs grouped by reason (abuse, off topic, rate limit, approval, requested,
+availability, injection, missing ERP), the customers that needed a person most often, and
+five KPIs derived from the log — first response time, messages left unanswered while the
+agent was off, leads that ended waiting for a follow-up, appointments kept and a
+conversion proxy (conversations that reached the quote/closed stage). It needs no model
+and no database of its own: with `STORE_ADAPTER=postgres` it reads `audit_events`, and
+with the memory adapter it reports an empty window. `docs/observability.md` describes
+each number.
 
 ## Tests
 
@@ -234,3 +316,12 @@ pins the `404`/`401` semantics of `admin_auth`. Wave 2 adds
 `test_data.py` (masking and retention), `test_ops.py` (dead letter, alert and heartbeat),
 `tests/unit/observability/test_pii.py`, `tests/unit/worker/test_resilience.py` and
 `tests/unit/gateway/test_health.py`.
+
+Wave 3 adds `tests/unit/guardrails/test_evals_cases.py` (the case format: unknown keys,
+missing names, every field), `test_evals_runner.py` (every shipped case passes, a missed
+expectation fails with a readable reason, the CLI exits `0`) and `test_review.py` (the
+counts, the KPIs and the text report, from seeded audit events);
+`test_health_persistence.py` pins the persisted heartbeat and
+`tests/unit/contract/test_store_capabilities.py` is the conformance check of the optional
+`delete_older_than` / `read_since` capabilities, which the memory and Postgres adapter
+tests both call (the Postgres side is skip-gated by `TEST_POSTGRES_DSN`).

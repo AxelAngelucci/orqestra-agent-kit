@@ -54,6 +54,17 @@ class MemoryConversationStore:
         conversation = await self.upsert(ref)
         self.conversations[ref.key] = replace(conversation, status=status, updated_at=_now())
 
+    async def delete_older_than(self, cutoff: datetime) -> int:
+        """Delete the conversations untouched since before ``cutoff`` (retention duty)."""
+        stale = [
+            key
+            for key, conversation in self.conversations.items()
+            if conversation.updated_at is not None and conversation.updated_at < cutoff
+        ]
+        for key in stale:
+            del self.conversations[key]
+        return len(stale)
+
 
 class MemoryAuditLog:
     """``AuditLog`` kept in memory, with helpers for the admin views."""
@@ -63,6 +74,26 @@ class MemoryAuditLog:
 
     async def record(self, event: AuditEvent) -> None:
         self.events.append(event)
+
+    async def read_since(
+        self,
+        moment: datetime,
+        *,
+        event_type: AuditEventType | None = None,
+    ) -> list[AuditEvent]:
+        """Events recorded at or after ``moment``, oldest first, optionally by type."""
+        return [
+            event
+            for event in sorted(self.events, key=lambda recorded: (recorded.at, recorded.id))
+            if event.at >= moment and (event_type is None or event.type is event_type)
+        ]
+
+    async def delete_older_than(self, cutoff: datetime) -> int:
+        """Delete the events recorded before ``cutoff`` (retention duty)."""
+        kept = [event for event in self.events if event.at >= cutoff]
+        deleted = len(self.events) - len(kept)
+        self.events = kept
+        return deleted
 
     def query(
         self,

@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import pytest
 from tests.contract import suite as conformance
+from tests.unit.contract.test_store_capabilities import (
+    check_optional_read_since,
+    check_optional_retention,
+    event,
+    make_ref,
+)
 
 from agent_kit.adapters.store.memory import (
     MemoryApprovalStore,
@@ -14,6 +22,9 @@ from agent_kit.adapters.store.memory import (
 )
 from agent_kit.domain import Approval, ApprovalStatus, AuditEventType, Channel, InboxStatus
 from agent_kit.ports import ApprovalStore, AuditLog, ConversationStore
+
+NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+OLD = NOW - timedelta(days=400)
 
 
 def test_memory_stores_satisfy_their_ports() -> None:
@@ -101,3 +112,68 @@ async def test_memory_approval_store_rejects_unknown_ids(
     assert await store.get("missing") is None
     with pytest.raises(LookupError):
         await store.decide("missing", status, "supervisor")
+
+
+class TestMemoryAuditLogRetention:
+    async def test_it_deletes_only_the_events_older_than_the_cutoff(self) -> None:
+        log = MemoryAuditLog()
+        ref = make_ref()
+        old, new = event("old", ref, at=OLD), event("new", ref, at=NOW)
+        await log.record(old)
+        await log.record(new)
+
+        deleted = await check_optional_retention(log, cutoff=NOW - timedelta(days=365))
+
+        assert deleted == 1
+        assert [recorded.id for recorded in log.events] == ["new"]
+
+    async def test_it_reports_zero_when_nothing_is_old_enough(self) -> None:
+        log = MemoryAuditLog()
+        await log.record(event("new", make_ref(), at=NOW))
+
+        assert await check_optional_retention(log, cutoff=NOW - timedelta(days=365)) == 0
+        assert len(log.events) == 1
+
+    async def test_it_reads_the_events_since_a_moment(self) -> None:
+        log = MemoryAuditLog()
+        ref = make_ref()
+        await log.record(event("old", ref, at=OLD))
+        await log.record(event("new", ref, at=NOW))
+
+        events = await check_optional_read_since(log, moment=NOW, expected_ids=("new",))
+
+        assert events is not None and events[0].at == NOW
+
+    async def test_it_filters_the_read_by_event_type(self) -> None:
+        log = MemoryAuditLog()
+        ref = make_ref()
+        await log.record(event("message", ref, at=NOW))
+        await log.record(replace(event("error", ref, at=NOW), type=AuditEventType.ERROR))
+
+        errors = await log.read_since(NOW, event_type=AuditEventType.ERROR)
+
+        assert [audit_event.id for audit_event in errors] == ["error"]
+
+
+class TestMemoryConversationStoreRetention:
+    async def test_it_deletes_only_the_conversations_older_than_the_cutoff(self) -> None:
+        store = MemoryConversationStore()
+        old, new = make_ref("cust-old"), make_ref("cust-new")
+        await store.append_history(old, [conformance.make_inbound(old, "old-1")])
+        await store.append_history(new, [conformance.make_inbound(new, "new-1")])
+        # ``upsert`` stamps ``updated_at`` with the wall clock: backdate the old one.
+        store.conversations[old.key] = replace(store.conversations[old.key], updated_at=OLD)
+
+        deleted = await check_optional_retention(store, cutoff=NOW - timedelta(days=365))
+
+        assert deleted == 1
+        assert await store.get(old) is None
+        assert await store.get(new) is not None
+
+    async def test_it_reports_zero_when_everything_is_recent(self) -> None:
+        store = MemoryConversationStore()
+        ref = make_ref()
+        await store.append_history(ref, [conformance.make_inbound(ref, "new-1")])
+
+        assert await check_optional_retention(store, cutoff=NOW - timedelta(days=365)) == 0
+        assert await store.get(ref) is not None

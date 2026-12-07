@@ -4,7 +4,7 @@
 :class:`Retention` computes the cutoff and asks :class:`RetentionPruner` to delete what
 is older. The worker runs it once a day.
 
-The ports do not declare a deletion method, and an in-memory store has nothing durable
+Stores expose deletion as an optional capability (``delete_older_than``), and an in-memory store has nothing durable
 to prune. The pruner therefore uses the optional capability: a sink that exposes
 ``delete_older_than(cutoff)`` is pruned, any other sink is reported as skipped. That
 keeps the rule working with the Postgres adapters (where it matters) without widening a

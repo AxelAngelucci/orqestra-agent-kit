@@ -4,7 +4,7 @@ RUFF := uv run ruff
 MYPY := uv run mypy src
 COMPOSE := docker compose -f deploy/docker-compose.yml
 
-.PHONY: help install env test lint typecheck format run-api run-worker compose-up compose-down
+.PHONY: help install env test evals lint typecheck format run-api run-worker compose-up compose-down
 
 help: ## Show the available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%-14s %s\n", $$1, $$2}'
@@ -17,6 +17,9 @@ env: ## Create .env from config/env.example (never overwrites an existing .env)
 
 test: ## Run the test suite
 	$(PYTEST)
+
+evals: ## Run the golden and red-team evaluation cases (offline)
+	uv run python -m agent_kit.guardrails.evals config/evals
 
 lint: ## Lint with ruff
 	$(RUFF) check .

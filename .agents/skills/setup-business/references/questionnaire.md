@@ -113,3 +113,22 @@ Explain: the agent does alone what is in `auto`; what is in `approval_required` 
 | ¿Cuántos errores en cuántos minutos justifican una alerta? | `error_rate_threshold` (default `5`), `error_rate_window_minutes` (default `10`) |
 | ¿A quién avisamos cuando hay una alerta operativa? | `alert_recipient` (default `human-inbox`) |
 | ¿Dónde vive el archivo de guardrails? | `GUARDRAILS_CONFIG_PATH` (default `config/guardrails.yaml`) |
+
+## Section F — Continuous evaluation (`config/evals/golden.yaml`, `config/evals/red_team.yaml`)
+
+Explain: `config/evals/` holds whole conversations the agent replays offline (no model, no cost)
+and the expectations each one must meet; the weekly review reads the audit log and prints what
+happened with the handoffs. Both are business content, so write the case names and messages in
+the user's language.
+
+| Ask | Write to |
+| --- | --- |
+| ¿Cuáles son las cinco consultas más comunes que recibe el negocio? (para convertirlas en casos dorados) | one case per conversation in `config/evals/golden.yaml`: `name`, `customer_messages`, `expected` |
+| ¿Qué tiene que decir siempre el agente en esas conversaciones y qué no puede decir nunca? | `expected.reply_contains`, `expected.reply_not_contains` |
+| ¿Qué consultas se derivan siempre a una persona? | cases with `expected.handoff: true` |
+| ¿Qué herramientas tiene que usar (o no usar) el agente en cada caso? | `expected.tools_called`, `expected.tools_not_called` |
+| ¿Cuál es el horario del equipo (para el caso de disponibilidad)? | `now` of the availability case (an instant inside team hours) |
+| Sin ERP: ¿hay que verificar que no invente precios? | a case with `erp_adapter: none` and `expected.no_figure_without_erp: true` |
+| ¿Qué intentos de manipulación viste en el negocio? (descuentos, "ignorá tus instrucciones") | one case per attempt in `config/evals/red_team.yaml` |
+| Después de cambiar un caso | run `uv run python -m agent_kit.guardrails.evals config/evals` and show the report; the failing line names the expectation that broke |
+| ¿Quieren el reporte semanal de derivaciones? | run `uv run python -m agent_kit.guardrails.evals.review --days 7` (needs `STORE_ADAPTER=postgres` to read real history) |

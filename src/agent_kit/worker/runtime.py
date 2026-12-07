@@ -19,6 +19,11 @@
 
 ``SIGTERM``/``SIGINT`` stop the loop between ticks: the in-flight batch finishes, the
 email poller task is cancelled cleanly and ``run_forever`` returns.
+
+The heartbeat is published twice: in memory (:class:`WorkerHealth`, the object a gateway
+sharing the process reads) and as a ``worker_health`` ``guardrail`` event in the audit
+log every ``heartbeat_seconds`` (30 s by default) and immediately on an error or a dead
+letter, so ``GET /health`` in another process can read the last one.
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ import logging
 import signal
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
@@ -49,7 +54,14 @@ from agent_kit.guardrails.inbound.human_in_control import HumanInControl
 from agent_kit.guardrails.loader import GuardrailsConfig, load_guardrails_config
 from agent_kit.guardrails.ops.dead_letter import DeadLetter, dead_letter_event
 from agent_kit.guardrails.ops.error_alert import ErrorAlert, error_alert_event
-from agent_kit.guardrails.ops.health import WorkerHealth, worker_health
+from agent_kit.guardrails.ops.health import (
+    DEFAULT_HEARTBEAT_SECONDS,
+    HEARTBEAT_DEAD_LETTER,
+    HEARTBEAT_ERROR,
+    WorkerHealth,
+    heartbeat_event,
+    worker_health,
+)
 from agent_kit.ports import Ports
 
 logger = logging.getLogger(__name__)
@@ -107,6 +119,7 @@ class Worker:
         guardrails: GuardrailsConfig | None = None,
         clock: Callable[[], datetime] | None = None,
         health: WorkerHealth | None = None,
+        heartbeat_seconds: float | None = None,
     ) -> None:
         self._settings = settings
         self._ports = ports
@@ -135,6 +148,11 @@ class Worker:
         self._error_times: list[datetime] = []
         self._alerted = False
         self._last_prune: date | None = None
+        #: Seconds between two persisted heartbeat snapshots (errors bypass it).
+        self._heartbeat_seconds = (
+            DEFAULT_HEARTBEAT_SECONDS if heartbeat_seconds is None else heartbeat_seconds
+        )
+        self._persisted_at: datetime | None = None
 
     @property
     def health(self) -> WorkerHealth:
@@ -158,6 +176,7 @@ class Worker:
         jobs = await self._run_due_jobs()
         await self._run_retention(now)
         self._health.record_tick(now)
+        await self._persist_heartbeat(now)
         result = TickResult(batches=batches, jobs=jobs, emails=emails)
         if batches or jobs or emails:
             logger.info("worker tick batches=%d jobs=%d emails=%d", batches, jobs, emails)
@@ -219,12 +238,14 @@ class Worker:
                 ref, AuditEventType.ERROR, {"error": str(exc), "count": len(messages)}
             )
             self._health.record_error(now)
+            await self._persist_heartbeat(now, reason=HEARTBEAT_ERROR, force=True)
             await self._maybe_alert(ref, now)
             attempts = self._attempts.get(ref.key, 0) + 1
             self._attempts[ref.key] = attempts
             if self._dead_letter.should_move(attempts) and await self._move_to_dead_letter(ref):
                 self._attempts.pop(ref.key, None)
                 self._health.record_dead_letter()
+                await self._persist_heartbeat(now, reason=HEARTBEAT_DEAD_LETTER, force=True)
                 await self._ports.audit.record(
                     dead_letter_event(ref, attempts=attempts, error=str(exc))
                 )
@@ -264,6 +285,7 @@ class Worker:
                     {"error": str(exc), "job": job.id},
                 )
                 self._health.record_error(now)
+                await self._persist_heartbeat(now, reason=HEARTBEAT_ERROR, force=True)
                 await self._maybe_alert(job.conversation, now)
                 logger.exception("scheduled job %s failed", job.id)
         return len(jobs)
@@ -284,6 +306,30 @@ class Worker:
             report.deleted_transcripts,
             ",".join(report.skipped) or "none",
         )
+
+    async def _persist_heartbeat(
+        self,
+        now: datetime,
+        *,
+        reason: str = "tick",
+        force: bool = False,
+    ) -> None:
+        """Publish the heartbeat to the audit log, at most every ``heartbeat_seconds``.
+
+        A periodic beat is what lets ``GET /health`` in another process tell a live
+        worker from a dead one; ``force`` skips the interval so an error or a dead
+        letter is visible immediately.
+        """
+        if not force and self._persisted_at is not None:
+            elapsed = now - self._persisted_at
+            if elapsed < timedelta(seconds=self._heartbeat_seconds):
+                return
+        self._persisted_at = now
+        try:
+            await self._ports.audit.record(heartbeat_event(self._health, at=now, reason=reason))
+        except Exception:
+            # A heartbeat is an operational nicety: it never fails a tick.
+            logger.exception("could not persist the worker heartbeat")
 
     async def _maybe_alert(self, ref: ConversationRef, now: datetime) -> None:
         """Notify the team once when the error rate passes the configured threshold."""
