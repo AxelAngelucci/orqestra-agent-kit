@@ -74,6 +74,8 @@ def business_variables(business: BusinessProfile) -> dict[str, Any]:
     """The ``negocio.*`` variables a template can read from ``NEGOCIO.md``."""
     return {
         "nombre": business.name,
+        "agent_name": business.agent_name,
+        "agent_role": business.agent_role,
         "tono": business.tone,
         "servicios": business.services,
         "politicas": business.policies,

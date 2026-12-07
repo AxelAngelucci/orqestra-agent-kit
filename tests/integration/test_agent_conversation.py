@@ -228,7 +228,7 @@ async def test_camioneta_trace_from_query_to_handoff() -> None:
     assert trace.notifier.notifications
     assert trace.crm.notes[contacts[0].id or ""]
     assert final.reply is not None
-    assert final.reply.text.startswith("Te paso con una persona")
+    assert final.reply.text in trace.service.business.handoff_phrases
 
     # The transcript keeps every inbound and outbound message in order.
     history = trace.store.conversations[REF.key].history

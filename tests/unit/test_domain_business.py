@@ -247,3 +247,71 @@ def test_business_hours_are_parsed_with_the_profile_timezone() -> None:
     assert hours.windows[0] == (time(9, 0), time(18, 0))
     # 13:00 UTC is 10:00 in Buenos Aires: inside the window.
     assert hours.is_within(datetime(2026, 1, 15, 13, 0, tzinfo=UTC)) is True
+
+
+PERSONA_DOC = """---
+name: Concesionaria Demo
+agent_name: Martín
+agent_role: del equipo de atención de la concesionaria
+handoff_phrases:
+  - "Te paso con mi compañero Nicolás, que ya está al tanto de lo que charlamos."
+  - "Ahora te sigue Nicolás, del equipo de ventas."
+---
+
+Body.
+"""
+
+
+def test_persona_keys_are_parsed_into_typed_fields() -> None:
+    profile = BusinessProfile.from_markdown(PERSONA_DOC)
+
+    assert profile.agent_name == "Martín"
+    assert profile.agent_role == "del equipo de atención de la concesionaria"
+    assert profile.handoff_phrases == [
+        "Te paso con mi compañero Nicolás, que ya está al tanto de lo que charlamos.",
+        "Ahora te sigue Nicolás, del equipo de ventas.",
+    ]
+
+
+def test_persona_keys_default_to_no_persona() -> None:
+    profile = BusinessProfile.from_markdown(FRONT_MATTER_DOC)
+
+    assert profile.agent_name == ""
+    assert profile.agent_role == ""
+    assert profile.handoff_phrases == []
+
+
+def test_a_lone_agent_name_is_rejected() -> None:
+    text = "---\nname: Demo\nagent_name: Martín\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="agent_role"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_a_lone_agent_role_is_rejected() -> None:
+    text = "---\nname: Demo\nagent_role: del equipo\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="agent_name"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_handoff_phrases_accept_a_single_phrase() -> None:
+    text = '---\nname: Demo\nhandoff_phrases: "Te paso con Nicolás."\n---\nBody\n'
+
+    profile = BusinessProfile.from_markdown(text)
+
+    assert profile.handoff_phrases == ["Te paso con Nicolás."]
+
+
+def test_handoff_phrases_reject_an_empty_phrase() -> None:
+    text = '---\nname: Demo\nhandoff_phrases:\n  - "Te paso con Nicolás."\n  - "  "\n---\nBody\n'
+
+    with pytest.raises(ValueError, match="handoff_phrases"):
+        BusinessProfile.from_markdown(text)
+
+
+def test_handoff_phrases_reject_a_phrase_that_is_not_text() -> None:
+    text = "---\nname: Demo\nhandoff_phrases:\n  - key: value\n---\nBody\n"
+
+    with pytest.raises(ValueError, match="handoff_phrases"):
+        BusinessProfile.from_markdown(text)

@@ -11,6 +11,9 @@ Rewrite the YAML front matter and the markdown body with the answers. Keep the u
 | Ask | Write to (front matter key) |
 | --- | --- |
 | ¿Cómo se llama el negocio y qué vende o hace? | `name`, first paragraph of the body |
+| ¿Cómo se llama la persona que atiende? (nombre de pila, el que ve el cliente) | `agent_name` |
+| ¿De qué equipo es esa persona? | `agent_role` (por ejemplo `del equipo de atención de la concesionaria`) |
+| ¿Con qué tres frases naturales pasa la conversación a una persona? (con el nombre real del vendedor) | `handoff_phrases` (lista de tres variantes; el agente elige una al azar) |
 | ¿En qué horarios atienden, día por día? | `hours` |
 | ¿En qué horario atiende el equipo y en qué horario debe responder el agente? | `agent_availability` (`always` si responde siempre, `outside_business_hours` si cubre lo que el equipo no atiende, `business_hours` si solo responde en horario de atención) |
 | Mientras el agente no atiende, ¿qué pasa con el mensaje que entra? | `team_hours_behavior` (`handoff` = contesta `away_message` y la conversación pasa al equipo; `silent` = no contesta y queda pendiente para el equipo) |
@@ -21,7 +24,7 @@ Rewrite the YAML front matter and the markdown body with the answers. Keep the u
 | ¿Cómo debe hablar el agente? (formal o cercano, corto o detallado, tutea o vosea) | `tone` |
 | ¿Qué puede prometer sin consultar a una persona? | `what_it_may_promise` |
 | ¿Qué temas siempre pasa a una persona? | `what_it_escalates` |
-| ¿Qué mensaje usa cuando pasa a una persona? | `handoff_message` |
+| ¿Qué mensaje usa cuando pasa a una persona? | `handoff_message` (por defecto, cuando `handoff_phrases` está vacío) |
 | ¿Qué responde cuando no entiende o no puede ayudar? | `fallback_reply` |
 | ¿A qué casilla se avisa cuando hay una derivación? | `handoff_recipient` |
 

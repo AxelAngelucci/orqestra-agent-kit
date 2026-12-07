@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -30,6 +31,7 @@ from agent_kit.domain import (
     Approval,
     ApprovalStatus,
     AuditEventType,
+    BusinessProfile,
     Decision,
     InboxStatus,
     ToolStatus,
@@ -42,6 +44,24 @@ POLICY = PermissionPolicy(
 )
 
 
+#: A business that names the person behind the agent and its handoff wording.
+PERSONA = BusinessProfile.from_markdown(
+    """---
+name: Concesionaria Demo
+agent_name: Martín
+agent_role: del equipo de atención
+handoff_phrases:
+  - "Te paso con Nicolás, que ya sabe qué estás buscando."
+  - "Ahora te sigue Nicolás, del equipo de ventas."
+  - "Le dejo tu caso a Nicolás y te escribe en un rato."
+handoff_message: "Te paso con una persona del equipo."
+---
+
+Somos una concesionaria de autos usados.
+"""
+)
+
+
 def build_service(
     ports: Any = None,
     decisions: list[Decision] | None = None,
@@ -50,6 +70,7 @@ def build_service(
     policy: PermissionPolicy = POLICY,
     registry: ToolRegistry | None = None,
     qualifier: Any = None,
+    business: BusinessProfile = BUSINESS,
 ) -> tuple[AgentService, ScriptedDecider, Any]:
     ports = ports or make_ports()
     decider = ScriptedDecider(decisions=list(decisions or []), replies=list(replies or []))
@@ -58,7 +79,7 @@ def build_service(
         ports,
         decider=decider,
         qualifier=qualifier or StaticQualifications(qualification()),
-        business=BUSINESS,
+        business=business,
         policy=policy,
         registry=registry,
     )
@@ -158,6 +179,36 @@ async def test_handoff_branch_touches_store_inbox_notifier_and_crm() -> None:
     assert events_of(result, AuditEventType.HANDOFF)
     assert result.reply is not None
     assert result.reply.text == BUSINESS.extra["handoff_message"]
+
+
+async def test_persona_node_replies_with_one_of_the_handoff_phrases() -> None:
+    service, _, _ = build_service(
+        business=PERSONA,
+        decisions=[Decision(action="handoff", reasoning="asked for a human", delegate="sales")],
+    )
+
+    result = await service.handle_batch(ref(), [inbound("quiero hablar con alguien")])
+
+    assert result.handoff is not None
+    assert result.reply is not None
+    assert result.reply.text in PERSONA.handoff_phrases
+    assert result.status is InboxStatus.OPEN
+
+
+def test_handoff_phrase_uses_the_injected_rng() -> None:
+    service, _, _ = build_service(business=PERSONA)
+
+    first = service.handoff_phrase(rng=random.Random(7))
+    again = service.handoff_phrase(rng=random.Random(7))
+
+    assert first in PERSONA.handoff_phrases
+    assert first == again
+
+
+def test_handoff_phrase_falls_back_to_the_handoff_message() -> None:
+    service, _, _ = build_service()
+
+    assert service.handoff_phrase(rng=random.Random(0)) == BUSINESS.extra["handoff_message"]
 
 
 async def test_approval_branch_stores_the_approval_and_never_runs_the_tool() -> None:

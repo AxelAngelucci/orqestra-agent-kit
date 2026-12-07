@@ -96,8 +96,8 @@ decidir --> herramienta --> Hooks.execute(tool, args)
    summary whose `requested` field carries the policy reason.
 2. **Handoff.** `node_persona` sets the conversation (and the Chatwoot conversation) to
    `open`, writes the private note, adds the labels `["handoff", "approval", …]`, notifies
-   the human and records the `handoff` event. The customer receives the business
-   `handoff_message`.
+   the human and records the `handoff` event. The customer receives one of the business
+   `handoff_phrases` (or `handoff_message` when the list is empty).
 3. **Decision.** A human calls the admin API:
 
 ```bash

@@ -50,6 +50,16 @@ ALLOWED_LONG_LITERALS: frozenset[str] = frozenset()
 #: A prompt a model reads is prose; anything longer than this is a prompt in disguise.
 MAX_PROMPT_LITERAL = 120
 
+#: Ways a template could ask the agent to hide what it is (it never does).
+DENIAL_PHRASES = (
+    "negá que sos",
+    "deci que no sos",
+    "decí que no sos",
+    "no admitas que sos",
+    "no confieses",
+    "no sos un bot",
+)
+
 
 def library() -> PromptLibrary:
     return PromptLibrary.load(PROMPTS)
@@ -230,6 +240,37 @@ def test_business_variables_expose_the_business_profile() -> None:
     assert variables["tono"] == BUSINESS.tone
     assert variables["politicas"] == BUSINESS.policies
     assert variables["archivo"] == BUSINESS.raw_markdown
+
+
+def test_sistema_renders_the_business_persona() -> None:
+    text = library().render("sistema", negocio=business_variables(BUSINESS))
+
+    assert f"Sos {BUSINESS.agent_name}, {BUSINESS.agent_role}" in text
+
+
+def test_the_persona_never_volunteers_that_it_is_an_assistant() -> None:
+    text = library().render("sistema", negocio=business_variables(BUSINESS))
+
+    assert "por iniciativa propia" in text.lower()
+
+
+def test_the_system_prompt_is_honest_about_being_an_ai() -> None:
+    body = (PROMPTS / "sistema.md").read_text(encoding="utf-8")
+
+    assert "Si te preguntan si sos un bot o una inteligencia artificial, no lo niegues" in body
+    assert "sos el asistente digital del equipo" in body
+    assert "ofrecé pasar a una persona ahora mismo" in body
+
+
+def test_no_template_teaches_the_agent_to_deny_being_an_ai() -> None:
+    offenders = [
+        f"{template.name}.md: {phrase!r}"
+        for template in library().templates
+        for phrase in DENIAL_PHRASES
+        if phrase in template.body.casefold()
+    ]
+
+    assert not offenders, "the agent never denies being an AI: " + ", ".join(offenders)
 
 
 def test_prompts_dir_is_the_sibling_of_the_business_folder() -> None:

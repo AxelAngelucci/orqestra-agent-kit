@@ -75,7 +75,8 @@ answers".
   status changes are mirrored into the agent's conversation store, and the next customer
   message is answered by the agent again.
 - **Approvals** — a tool call that needs a human approval also hands off (`open`) and
-  leaves the customer with the business `handoff_message`; the decision is taken through
+  leaves the customer with one of the business `handoff_phrases` (or `handoff_message` when the
+  list is empty); the decision is taken through
   the agent's admin API (`POST /admin/approvals/{id}/decide`), not in Chatwoot.
 
 ## API notes

@@ -21,9 +21,18 @@ from agent_kit.agent.decider import DecisionContext, LLMDecider, ReplyComposer
 from agent_kit.agent.prompts import PromptLibrary
 from agent_kit.agent.skills import SkillLibrary
 from agent_kit.config import Settings
-from agent_kit.domain import Contact, Decision, InboundMessage, OutboundMessage
+from agent_kit.domain import BusinessProfile, Contact, Decision, InboundMessage, OutboundMessage
 
 SKILLS = SkillLibrary.from_directory("config/skills")
+
+PERSONA_DOC = """---
+name: Concesionaria Demo
+agent_name: Martín
+agent_role: del equipo de atención de la concesionaria
+---
+
+Somos una concesionaria de autos usados.
+"""
 
 
 def state_with(messages: list[Any]) -> dict[str, Any]:
@@ -212,8 +221,27 @@ def test_system_prompt_is_rendered_from_the_prompt_folder() -> None:
 
     system = str(decider.build_prompt(state_with([]), context())[0].content)
 
-    assert "Si te preguntan si sos un bot, respondé con honestidad" in system
+    assert "Si te preguntan si sos un bot o una inteligencia artificial, no lo niegues" in system
     assert "use_tool" in system
+
+
+def test_system_prompt_carries_the_persona_and_the_honesty_rule() -> None:
+    persona = BusinessProfile.from_markdown(PERSONA_DOC)
+    decider = LLMDecider(Settings(), model=StructuredFakeChatModel(responses=[]))
+    persona_context = DecisionContext(
+        business=persona,
+        skills=context().skills,
+        contact=context().contact,
+        qualification=qualification(),
+        tools=context().tools,
+    )
+
+    system = str(decider.build_prompt(state_with([]), persona_context)[0].content)
+
+    assert f"Sos {persona.agent_name}, {persona.agent_role}" in system
+    assert "sos el asistente digital del equipo" in system
+    assert "ofrecé pasar a una persona ahora mismo" in system
+    assert "negá" not in system.casefold()
 
 
 def test_reply_prompt_carries_the_responder_and_verifier_templates() -> None:

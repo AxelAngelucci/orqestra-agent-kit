@@ -10,6 +10,14 @@ on (``team_hours_behavior``), the text the customer gets in that case
 (``away_message``) and the time zone the ``hours`` mapping is written in
 (``timezone``). ``hours`` is free-form in the file and parsed by
 :func:`parse_business_hours`.
+
+The persona the customer talks to is declared here too: ``agent_name`` and
+``agent_role`` (the name and the team the agent speaks for) and ``handoff_phrases``
+(the natural ways the agent announces it is passing the conversation to a person).
+Those keys carry no identity policy: the honesty rule lives in ``prompts/sistema.md``
+and is fixed — when a customer asks whether it is a bot, the agent says it is the
+team's digital assistant and offers a person. Nothing in this file, and no other
+configuration, can make the agent deny being an AI.
 """
 
 from __future__ import annotations
@@ -33,6 +41,9 @@ _FRONT_MATTER = re.compile(
 _KNOWN_KEYS = frozenset(
     {
         "name",
+        "agent_name",
+        "agent_role",
+        "handoff_phrases",
         "hours",
         "services",
         "policies",
@@ -124,6 +135,47 @@ def _as_hours(value: Any) -> dict[str, str]:
         return {"default": text} if text else {}
     text = _as_text(value)
     return {"default": text} if text else {}
+
+
+def _as_phrase_list(value: Any) -> list[str]:
+    """Parse ``handoff_phrases``: hand-written one-line variants, never empty.
+
+    Raises:
+        ValueError: when a variant is not text or is blank, so a typo fails at load
+            time instead of leaving the handoff without words.
+    """
+    if value is None:
+        return []
+    items: Any = value.splitlines() if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)):
+        raise ValueError(f"handoff_phrases must be a list of phrases: {value!r}")
+    phrases: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError(
+                f"handoff_phrases must be a list of phrases (text): {type(item).__name__} found"
+            )
+        text = item.strip()
+        if not text:
+            raise ValueError("handoff_phrases has an empty phrase")
+        phrases.append(text)
+    return phrases
+
+
+def _persona(name: Any, role: Any) -> tuple[str, str]:
+    """The agent name and role, which only make sense together.
+
+    Raises:
+        ValueError: when one of the two keys is declared without the other; the
+            message names the missing key, so the owner fixes it instead of
+            shipping an identity line that reads ``Sos , .``.
+    """
+    agent_name = _as_text(name)
+    agent_role = _as_text(role)
+    if bool(agent_name) != bool(agent_role):
+        missing = "agent_role" if agent_name else "agent_name"
+        raise ValueError(f"agent_name and agent_role go together: set `{missing}` as well")
+    return agent_name, agent_role
 
 
 def _as_availability(value: Any) -> AgentAvailability:
@@ -381,6 +433,9 @@ class BusinessProfile:
     """What the agent knows about the business it represents."""
 
     name: str = ""
+    agent_name: str = ""
+    agent_role: str = ""
+    handoff_phrases: list[str] = field(default_factory=list)
     hours: dict[str, str] = field(default_factory=dict)
     services: list[str] = field(default_factory=list)
     policies: list[str] = field(default_factory=list)
@@ -404,13 +459,15 @@ class BusinessProfile:
 
         Raises:
             ValueError: when the optional YAML front matter is malformed or is not
-                a mapping, when a schedule value is unknown, or when the agent is
-                scheduled but ``hours`` is missing or unparsable.
+                a mapping, when a persona key is declared alone, when a handoff
+                phrase is empty or is not text, when a schedule value is unknown, or
+                when the agent is scheduled but ``hours`` is missing or unparsable.
         """
         metadata, body = _split_front_matter(text)
         known = {key: metadata[key] for key in _KNOWN_KEYS if key in metadata}
         extra = {key: value for key, value in metadata.items() if key not in _KNOWN_KEYS}
 
+        agent_name, agent_role = _persona(known.get("agent_name"), known.get("agent_role"))
         hours = _as_hours(known.get("hours"))
         availability = _as_availability(known.get("agent_availability"))
         timezone = _zone(_as_text(known.get("timezone")) or default_timezone).key
@@ -418,6 +475,9 @@ class BusinessProfile:
 
         return cls(
             name=_as_text(known.get("name")),
+            agent_name=agent_name,
+            agent_role=agent_role,
+            handoff_phrases=_as_phrase_list(known.get("handoff_phrases")),
             hours=hours,
             services=_as_list(known.get("services")),
             policies=_as_list(known.get("policies")),

@@ -8,6 +8,7 @@ the reply and to audit the run.
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -132,6 +133,18 @@ class AgentService:
     def register_mcp_tools(self, server: str, tools: Sequence[BaseTool]) -> list[str]:
         """Register an MCP server's tools as ``<server>__<tool>``."""
         return self.tools.register_langchain_tools(server, tools)
+
+    def handoff_phrase(self, *, rng: random.Random | None = None) -> str:
+        """The natural phrase the customer reads when the handoff starts.
+
+        Picks one of the business ``handoff_phrases`` so the agent does not repeat
+        the same line every time, and falls back to ``handoff_message`` when the
+        profile lists none. ``rng`` is injectable so tests can pin the choice.
+        """
+        phrases = self.business.handoff_phrases
+        if not phrases:
+            return str(self.business.extra.get("handoff_message") or "")
+        return (rng or random.Random()).choice(phrases)
 
     async def handle_batch(
         self,
@@ -410,7 +423,7 @@ class AgentService:
             summary = state.get("handoff") or self._handoff_summary(state, reason="requested")
             reason = summary.labels[1] if len(summary.labels) > 1 else "requested"
             await self._hand_off(state, summary, summary.labels, reason)
-            reply = state.get("reply") or str(self.business.extra.get("handoff_message") or "")
+            reply = self.handoff_phrase() or state.get("reply")
         return {"handoff": summary, "reply": reply or None}
 
     async def _hand_off(

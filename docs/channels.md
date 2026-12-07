@@ -18,6 +18,26 @@ class ChannelGateway(Protocol):
 customer message** (delivery receipts, status callbacks, the account's own echo,
 automated mail, duplicates). Header lookup is case-insensitive in every adapter.
 
+## Disclosure
+
+Transparency belongs to the business profile, not to every message. The business states
+in its WhatsApp profile description — and in the Chatwoot contact card when Chatwoot is
+used — that first contact is answered by the team's digital assistant. That is enough:
+the agent does not announce it in every reply.
+
+The agent never denies being an AI. When a customer asks directly, `prompts/sistema.md`
+tells it to answer in one sentence that it is the team's digital assistant and to offer
+to pass the conversation to a person right away, then keep helping. No key in
+`config/NEGOCIO.md` — `agent_name`, `agent_role`, `handoff_phrases`, `handoff_message` —
+can switch that rule off; a deployment that wants an agent which lies about what it is
+is out of scope.
+
+Handoff wording also comes from the business file: `handoff_phrases` lists the natural
+variants (`"Te paso con mi compañero Nicolás, que ya está al tanto de lo que charlamos."`)
+that `AgentService.handoff_phrase` picks from at random, and `handoff_message` is the
+fallback when the list is empty. The private note the team reads is always the summary
+rendered from `prompts/resumir-handoff.md`, never the customer-facing phrase.
+
 ## How a channel is wired
 
 1. `gateway/app.py` exposes `POST /webhooks/{channel}` and `GET /webhooks/{channel}`.

@@ -45,6 +45,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 - [Integraciones](#integraciones)
 - [Permisos y aprobaciones](#permisos-y-aprobaciones)
 - [Horarios del agente](#horarios-del-agente)
+- [Persona del agente](#persona-del-agente)
 - [Logs y auditoría](#logs-y-auditoría)
 - [Desplegar con Docker](#desplegar-con-docker)
 - [Documentación](#documentación)
@@ -139,7 +140,7 @@ sin una sola clave.
   `RuntimeError("the LLM is not configured (set LLM_API_KEY or LLM_BASE_URL)")`; la excepción se
   atrapa y se degrada a `Decision(action="handoff", delegate="human")`. O sea: toda conversación
   que entra termina en el nodo `persona`, no se ejecuta ninguna herramienta y el cliente recibe
-  el `handoff_message` de `config/NEGOCIO.md`
+  una de las `handoff_phrases` de `config/NEGOCIO.md` (o su `handoff_message`)
   (`"Te paso con una persona del equipo para seguir con esto."`).
 - **La conversación queda en `open`** y el handoff igual deja nota, etiquetas, aviso y nota en el
   CRM: la corrida queda auditada de punta a punta.
@@ -191,7 +192,7 @@ contenido del negocio, en español, y no llevan código: se editan como se edita
 
 | Archivo | Qué define |
 |---|---|
-| `prompts/sistema.md` | Quién es el agente, el tono, las reglas del negocio, qué puede prometer y qué deriva, y la regla de honestidad ("si te preguntan si sos un bot, respondé con honestidad y ofrecé pasar a una persona") |
+| `prompts/sistema.md` | Quién es el agente (su nombre y su rol en el equipo), cómo escribe, el tono, las reglas del negocio, qué puede prometer y qué deriva, y la regla de honestidad ("si te preguntan si sos un bot o una inteligencia artificial, no lo niegues: respondé en una frase que sos el asistente digital del equipo y ofrecé pasar a una persona ahora mismo") |
 | `prompts/decidir.md` | Cómo elegir entre usar una herramienta, responder o derivar |
 | `prompts/responder.md` | Cómo se escribe el mensaje final |
 | `prompts/calificar.md` | Cómo se califica un lead (intención, criterios, puntaje, temperatura) |
@@ -220,7 +221,8 @@ Fuente: {{ fuente }}
 ```
 
 - **Variables disponibles**: las del negocio salen de `NEGOCIO.md` con punto, por ejemplo
-  `{{ negocio.nombre }}`, `{{ negocio.tono }}`, `{{ negocio.politicas }}`,
+  `{{ negocio.nombre }}`, `{{ negocio.agent_name }}`, `{{ negocio.agent_role }}`,
+  `{{ negocio.tono }}`, `{{ negocio.politicas }}`,
   `{{ negocio.servicios }}`, `{{ negocio.puede_prometer }}`, `{{ negocio.deriva }}`,
   `{{ negocio.archivo }}`. El resto (herramientas, procedimientos, lead, cliente, turnos, datos
   del ERP) lo llena el código de cada rol y está listado en el `variables:` del archivo.
@@ -356,6 +358,39 @@ timezone: America/Argentina/Buenos_Aires
 
 El detalle de cada modo, los eventos de auditoría y las decisiones de diseño:
 [docs/permissions.md](docs/permissions.md#availability-schedule).
+
+## Persona del agente
+
+El cliente no habla con "el bot de la concesionaria": habla con Martín, del equipo de atención.
+Se configura en `config/NEGOCIO.md`, junto al resto del negocio:
+
+```yaml
+agent_name: "Martín"
+agent_role: "del equipo de atención de la concesionaria"
+handoff_phrases:
+  - "Te paso con mi compañero Nicolás, que ya está al tanto de lo que charlamos."
+  - "Ahora te sigue Nicolás, del equipo de ventas: le dejo el resumen de lo que me contaste."
+  - "Te paso con Nicolás para que lo vea con vos; ya sabe qué estás buscando."
+handoff_message: "Te paso con una persona del equipo para seguir con esto."
+```
+
+- **`agent_name` y `agent_role`**: cómo se llama el agente y de qué equipo es. Van juntos: si
+  falta uno, el arranque falla nombrando el que falta (así el prompt nunca dice "Sos , .").
+  Con los dos, `prompts/sistema.md` arma la identidad: "Sos {{ negocio.agent_name }},
+  {{ negocio.agent_role }}".
+- **`handoff_phrases`**: las formas naturales de pasar la conversación a una persona. Cuando
+  el grafo deriva (nodo `persona`), el cliente lee una elegida al azar, así no repite siempre
+  la misma frase (`AgentService.handoff_phrase`).
+- **`handoff_message`**: el mensaje de siempre; se usa cuando `handoff_phrases` está vacío.
+- **Estilo humano**: los prompts piden mensajes cortos como en WhatsApp, sin viñetas ni
+  títulos, sin lenguaje de asistente virtual, sin repetir el nombre del negocio en cada
+  mensaje y sin firmar. Los saludos y las despedidas varían.
+- **La regla de honestidad es fija**: por iniciativa propia el agente no dice que es un bot,
+  pero nunca lo niega. Si le preguntan, contesta en una frase que es el asistente digital del
+  equipo y ofrece pasar a una persona ahora mismo; después sigue ayudando. Ninguna opción de
+  configuración lo hace mentir: la transparencia se resuelve en el perfil de WhatsApp Business
+  (o en la ficha de contacto de Chatwoot), que aclara que el primer contacto lo atiende un
+  asistente digital.
 
 ## Logs y auditoría
 
