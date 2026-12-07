@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 from tests.contract.support import MemoryScheduler
 from tests.unit.agent.support import contact, follow_up_job, ref
 
+from agent_kit.agent.prompts import PromptLibrary
 from agent_kit.agent.skills import SkillLibrary
 from agent_kit.domain import JobKind, ScheduledJob
 from agent_kit.subagents.follow_up import FollowUpBuilder
@@ -87,3 +90,59 @@ async def test_scheduled_at_is_recorded_for_the_skip_rule() -> None:
 
     assert outcome.next_job is not None
     assert outcome.next_job.payload["scheduled_at"] == NOW.isoformat()
+
+
+# --- the prompt folder ------------------------------------------------------
+
+PROMPTS = PromptLibrary.load("prompts")
+
+
+def prompt_builder(prompts: Any, scheduler: MemoryScheduler | None = None) -> FollowUpBuilder:
+    return FollowUpBuilder(
+        scheduler or MemoryScheduler(),
+        SKILLS,
+        schedule_hours=(24, 72, 168),
+        now=lambda: NOW,
+        prompts=prompts,
+    )
+
+
+async def test_the_ladder_messages_come_from_the_prompt_folder() -> None:
+    job = follow_up_job(payload={"step_hours": 24})
+
+    outcome = await prompt_builder(PROMPTS).run(job, contact=contact(name="Ana"))
+
+    assert outcome.message is not None
+    assert outcome.message.startswith("Hola Ana, te escribo por la consulta que hiciste.")
+    assert "{name}" not in outcome.message
+
+
+async def test_the_prompt_steps_win_over_the_skill_steps(tmp_path: Path) -> None:
+    (tmp_path / "seguimiento.md").write_text(
+        "---\nname: seguimiento\ndescription: d\nvariables:\n  - nombre\n"
+        'steps:\n  "24": "Hola {{ nombre }}, mensaje del archivo de prompts."\n---\n\n'
+        "Escalera con {{ nombre }}.\n",
+        encoding="utf-8",
+    )
+    job = follow_up_job(payload={"step_hours": 24})
+
+    outcome = await prompt_builder(PromptLibrary.load(tmp_path)).run(
+        job, contact=contact(name="Ana")
+    )
+
+    assert outcome.message == "Hola Ana, mensaje del archivo de prompts."
+
+
+async def test_a_prompt_folder_without_the_ladder_falls_back_to_the_skill(tmp_path: Path) -> None:
+    (tmp_path / "otro.md").write_text(
+        "---\nname: otro\ndescription: d\nvariables: []\n---\n\nSin escalera.\n", encoding="utf-8"
+    )
+    job = follow_up_job(payload={"step_hours": 24})
+
+    outcome = await prompt_builder(PromptLibrary.load(tmp_path)).run(
+        job, contact=contact(name="Ana")
+    )
+
+    assert outcome.message is not None
+    assert "Hola Ana" in outcome.message
+    assert "reserve un turno" in outcome.message

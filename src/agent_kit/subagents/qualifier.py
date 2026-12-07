@@ -13,6 +13,7 @@ from typing import Protocol, runtime_checkable
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, Field
 
+from agent_kit.agent.prompts import PromptLibrary, business_variables, default_prompts
 from agent_kit.agent.skills import fold
 from agent_kit.domain import BusinessProfile, LeadCriteria, LeadQualification
 
@@ -122,16 +123,24 @@ def qualify_from_text(transcript: str) -> LeadQualification:
 class Qualifier:
     """Qualifies a lead with a chat model, falling back to the heuristics."""
 
-    def __init__(self, model: BaseChatModel | None = None) -> None:
+    def __init__(
+        self, model: BaseChatModel | None = None, *, prompts: PromptLibrary | None = None
+    ) -> None:
         self._model = model
+        self._prompts = prompts
+
+    @property
+    def prompts(self) -> PromptLibrary:
+        """The prompt templates, loaded from ``prompts/`` when none were injected."""
+        if self._prompts is None:
+            self._prompts = default_prompts()
+        return self._prompts
 
     def _prompt(self, transcript: str, business: BusinessProfile) -> str:
-        return (
-            "Qualify this sales lead for the business below.\n"
-            "Use the four criteria (need, budget, urgency, decision maker) and score 0-100.\n"
-            "A lead with need, budget and urgency is hot (>=70); without them it is cold.\n\n"
-            f"# Business\n{business.raw_markdown}\n\n"
-            f"# Transcript\n{transcript}\n"
+        return self.prompts.render(
+            "calificar",
+            negocio=business_variables(business),
+            transcripcion=transcript,
         )
 
     async def qualify(self, transcript: str, business: BusinessProfile) -> LeadQualification:

@@ -30,6 +30,7 @@ from agent_kit.agent.decider import (
 from agent_kit.agent.graph import NodeResult, build_graph, checkpointer_for
 from agent_kit.agent.hooks import Hooks
 from agent_kit.agent.permissions import PermissionPolicy
+from agent_kit.agent.prompts import PromptLibrary, prompts_dir
 from agent_kit.agent.schedule import ScheduleDecision, decide, next_agent_window, utc_now
 from agent_kit.agent.skills import Content, SkillLibrary, load_content
 from agent_kit.agent.state import Estado
@@ -109,6 +110,7 @@ class AgentService:
         self.ports = ports
         self.business = content.business
         self.skills = content.skills
+        self.prompts = content.prompts
         self.tools = tools
         self.policy = policy
         self.decider = decider
@@ -425,7 +427,7 @@ class AgentService:
         event records why it happened.
         """
         conversation = state["conversation"]
-        note = _handoff_note(summary, reason)
+        note = self._handoff_note(summary, reason)
         await self.ports.store.set_status(conversation, InboxStatus.OPEN)
         inbox = self.ports.inbox
         if inbox is not None:
@@ -609,6 +611,26 @@ class AgentService:
     def _human_recipient(self) -> str:
         return str(self.business.extra.get("handoff_recipient") or "human-inbox")
 
+    def _handoff_note(self, summary: HandoffSummary, reason: str = "") -> str:
+        """The note the team reads, rendered from ``prompts/resumir-handoff.md``."""
+        detalle: list[str] = []
+        if summary.wants:
+            detalle.append(f"Quiere: {summary.wants}")
+        if summary.requested:
+            detalle.append(f"Pidi\u00f3: {'; '.join(summary.requested)}")
+        if summary.offered:
+            detalle.append(f"Se le ofreci\u00f3: {'; '.join(summary.offered)}")
+        if summary.suggested_next_step:
+            detalle.append(f"Pr\u00f3ximo paso: {summary.suggested_next_step}")
+        if reason:
+            detalle.append(f"Motivo: {reason}")
+        return self.prompts.render(
+            "resumir-handoff",
+            quien=summary.who,
+            etapa_y_puntaje=summary.stage_and_score,
+            detalle=detalle,
+        )
+
     async def _record_handoff_in_crm(self, state: Estado, note: str) -> None:
         contact: Contact | None = state.get("contact")
         if contact is None or contact.id is None:
@@ -685,19 +707,6 @@ def _availability_note(hours: BusinessHours, now: datetime) -> str:
     return f"llegó fuera del horario de atención del agente · {window}"
 
 
-def _handoff_note(summary: HandoffSummary, reason: str = "") -> str:
-    lines = [f"{summary.who} | {summary.stage_and_score}", f"Wants: {summary.wants}"]
-    if summary.requested:
-        lines.append(f"Requested: {'; '.join(summary.requested)}")
-    if summary.offered:
-        lines.append(f"Offered: {'; '.join(summary.offered)}")
-    if summary.suggested_next_step:
-        lines.append(f"Next step: {summary.suggested_next_step}")
-    if reason:
-        lines.append(f"Reason: {reason}")
-    return "\n".join(line for line in lines if line.strip())
-
-
 def _last_inbound(state: Estado) -> str:
     for message in reversed(state.get("messages") or []):
         if isinstance(message, InboundMessage):
@@ -740,6 +749,7 @@ def build_agent_service(
     qualifier: LeadQualifier | None = None,
     business: BusinessProfile | None = None,
     skills: SkillLibrary | None = None,
+    prompts: PromptLibrary | None = None,
     policy: PermissionPolicy | None = None,
     registry: ToolRegistry | None = None,
     mcp_tools: Mapping[str, Sequence[BaseTool]] | None = None,
@@ -749,12 +759,16 @@ def build_agent_service(
     """Wire the service from settings and ports.
 
     Business content and the permission policy are read from ``config/`` unless they
-    are passed in (tests, alternative deployments).
+    are passed in (tests, alternative deployments). The prompt templates are loaded
+    here, once, so a missing folder or a broken template stops the startup instead of
+    failing in the middle of a conversation.
     """
     if business is None or skills is None:
         loaded = load_content(settings)
         business = business if business is not None else loaded.business
         skills = skills if skills is not None else loaded.skills
+    if prompts is None:
+        prompts = PromptLibrary.load(prompts_dir(settings))
 
     policy = policy or PermissionPolicy.from_yaml(
         Path(settings.business_config_dir) / "permissions.yaml"
@@ -763,25 +777,28 @@ def build_agent_service(
     for server, server_tools in (mcp_tools or {}).items():
         tools.register_langchain_tools(server, server_tools)
 
-    resolved_decider: Decider = decider or LLMDecider(settings)
+    resolved_decider: Decider = decider or LLMDecider(settings, prompts=prompts)
     if qualifier is None:
         if settings.llm_configured and isinstance(resolved_decider, LLMDecider):
-            qualifier = Qualifier(model=resolved_decider.chat_model())
+            qualifier = Qualifier(model=resolved_decider.chat_model(), prompts=prompts)
         else:
-            qualifier = Qualifier()
+            qualifier = Qualifier(prompts=prompts)
 
     return AgentService(
         settings=settings,
         ports=ports,
-        content=Content(business=business, skills=skills),
+        content=Content(business=business, skills=skills, prompts=prompts),
         tools=tools,
         policy=policy,
         decider=resolved_decider,
         qualifier=qualifier,
-        appointment_scheduler=AppointmentScheduler(ports.calendar),
-        erp_consultant=ERPConsultant(ports.erp),
+        appointment_scheduler=AppointmentScheduler(ports.calendar, prompts=prompts),
+        erp_consultant=ERPConsultant(ports.erp, prompts=prompts),
         follow_up=FollowUpBuilder(
-            ports.scheduler, skills, schedule_hours=settings.follow_up_schedule_hours
+            ports.scheduler,
+            skills,
+            schedule_hours=settings.follow_up_schedule_hours,
+            prompts=prompts,
         ),
         checkpointer=checkpointer,
         clock=clock,

@@ -181,6 +181,8 @@ class Settings(BaseSettings):
 
     # --- Business content and follow-ups -----------------------------------
     business_config_dir: str = "config"
+    #: Prompt templates (``*.md``), resolved next to ``business_config_dir``.
+    prompts_dir: str = "prompts"
     #: IANA zone used by ``NEGOCIO.md`` when the file declares no ``timezone``.
     business_timezone: str = "UTC"
     follow_up_schedule_hours: list[int] = Field(default_factory=lambda: [24, 72, 168])

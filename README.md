@@ -40,6 +40,7 @@ La skill completa, con el cuestionario y las compuertas de decisión:
 - [Arrancar en 3 pasos](#arrancar-en-3-pasos)
 - [Qué pasa sin clave de IA](#qué-pasa-sin-clave-de-ia)
 - [Configuración](#configuración)
+- [Prompts del sistema](#prompts-del-sistema)
 - [Canales](#canales)
 - [Integraciones](#integraciones)
 - [Permisos y aprobaciones](#permisos-y-aprobaciones)
@@ -172,15 +173,65 @@ Para tener decisiones y respuestas reales, poné `LLM_API_KEY` (y opcionalmente 
 | MCP | `MCP_SERVERS` | lista JSON de servidores externos |
 | Persistencia y cola | `POSTGRES_DSN`, `REDIS_URL`, `QUEUE_DEBOUNCE_SECONDS`, `QUEUE_BATCH_SIZE` | store y cola reales, y cómo se agrupan las ráfagas |
 | Observabilidad | `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY` | trazas opcionales (apagadas por defecto) |
-| Contenido del negocio | `BUSINESS_CONFIG_DIR`, `BUSINESS_TIMEZONE`, `FOLLOW_UP_SCHEDULE_HOURS` | dónde viven `NEGOCIO.md`, las skills y la base de conocimiento; la zona horaria del negocio; cada cuánto se hace el seguimiento |
+| Contenido del negocio | `BUSINESS_CONFIG_DIR`, `PROMPTS_DIR`, `BUSINESS_TIMEZONE`, `FOLLOW_UP_SCHEDULE_HOURS` | dónde viven `NEGOCIO.md`, las skills y la base de conocimiento; dónde viven los prompts; la zona horaria del negocio; cada cuánto se hace el seguimiento |
 | Admin | `ADMIN_API_TOKEN` | sin token, `/admin/*` responde 404 |
 | compose | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `API_PORT` | bootstrap del docker compose |
 
 - **Contenido del negocio**: `config/NEGOCIO.md` (el archivo del negocio que se inyecta en el
   prompt), `config/skills/*.md` (procedimientos en español con front matter YAML y disparadores),
+  `prompts/*.md` (las instrucciones del sistema, ver [Prompts del sistema](#prompts-del-sistema)),
   `config/knowledge/` (documentos de la base de conocimiento, con `README.md` que explica qué
   archivos se pueden dejar), `config/erp/*.yaml` (catálogos y mapeos del ERP),
   `config/permissions.yaml` (política de herramientas).
+
+## Prompts del sistema
+
+Todo lo que el agente le dice al modelo vive en `prompts/`, un archivo markdown por rol. Son
+contenido del negocio, en español, y no llevan código: se editan como se edita `NEGOCIO.md`.
+
+| Archivo | Qué define |
+|---|---|
+| `prompts/sistema.md` | Quién es el agente, el tono, las reglas del negocio, qué puede prometer y qué deriva, y la regla de honestidad ("si te preguntan si sos un bot, respondé con honestidad y ofrecé pasar a una persona") |
+| `prompts/decidir.md` | Cómo elegir entre usar una herramienta, responder o derivar |
+| `prompts/responder.md` | Cómo se escribe el mensaje final |
+| `prompts/calificar.md` | Cómo se califica un lead (intención, criterios, puntaje, temperatura) |
+| `prompts/agendar.md` | Cómo se lee un pedido de turno en texto libre |
+| `prompts/consultar-erp.md` | Cómo se responde stock, precio, pedido o saldo, nombrando la fuente |
+| `prompts/seguimiento.md` | Los mensajes de la escalera 24 h / 3 días / 7 días (van en el front matter, clave `steps`) |
+| `prompts/verificar.md` | Qué hacer cuando el resultado de una herramienta no sirve |
+| `prompts/resumir-handoff.md` | El resumen que lee la persona que toma la conversación |
+
+Cada archivo empieza con un front matter YAML (`name`, `description`, `variables`) y sigue con
+el texto y sus `{{ variable }}`:
+
+```markdown
+---
+name: consultar-erp
+description: Cómo responder stock, precios, pedidos y saldos con el dato del ERP y su fuente.
+variables:
+  - consulta
+  - objeto
+  - dato
+  - fuente
+---
+
+Dato del sistema para {{ objeto }}: {{ dato }}
+Fuente: {{ fuente }}
+```
+
+- **Variables disponibles**: las del negocio salen de `NEGOCIO.md` con punto, por ejemplo
+  `{{ negocio.nombre }}`, `{{ negocio.tono }}`, `{{ negocio.politicas }}`,
+  `{{ negocio.servicios }}`, `{{ negocio.puede_prometer }}`, `{{ negocio.deriva }}`,
+  `{{ negocio.archivo }}`. El resto (herramientas, procedimientos, lead, cliente, turnos, datos
+  del ERP) lo llena el código de cada rol y está listado en el `variables:` del archivo.
+- **Cómo editarlo**: cambiá el texto y dejá la lista `variables` igual a los `{{ }}` que usa el
+  archivo. Si agregás un `{{ algo }}`, agregalo también a la lista; si sobra una variable en la
+  lista, el arranque falla.
+- **Dónde vive la carpeta**: `PROMPTS_DIR` (por defecto `prompts`, al lado de
+  `BUSINESS_CONFIG_DIR`). Se lee una sola vez al arrancar: si un prompt está roto, el
+  despliegue no arranca en vez de fallar en medio de una conversación.
+- **Para aplicar un cambio**: reiniciá el worker (`make run-worker`) y la API (`make run-api`),
+  o `make compose-up` si usás Docker.
 
 ## Canales
 

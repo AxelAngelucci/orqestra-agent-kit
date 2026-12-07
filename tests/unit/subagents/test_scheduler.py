@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tests.contract.support import MemoryCalendar
 
+from agent_kit.agent.prompts import PromptLibrary
 from agent_kit.domain import Slot
 from agent_kit.subagents.scheduler import AppointmentScheduler, SlotQuery
 
@@ -87,3 +88,14 @@ def test_choose_explains_the_picked_slot() -> None:
 async def test_invalid_window_is_rejected() -> None:
     with pytest.raises(ValueError, match="window"):
         SlotQuery(service="test-drive", window_start=END, window_end=START)
+
+
+def test_describe_renders_the_agendar_template() -> None:
+    scheduler = AppointmentScheduler(MemoryCalendar(), prompts=PromptLibrary.load("prompts"))
+    slot = Slot(start=START, end=START + timedelta(hours=1), service="test-drive")
+
+    description = scheduler.describe([slot])
+
+    assert "# Agendar un turno de test-drive" in description
+    assert "- 16/01 a las 09:00 (test-drive)" in description
+    assert "Nunca inventes horarios" in description

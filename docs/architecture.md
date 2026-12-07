@@ -10,7 +10,7 @@ that can be swapped from configuration. Nothing in the agent core imports an ada
 |---|---|---|
 | Domain | `src/agent_kit/domain/` | Pure dataclasses and enums, no I/O. `ConversationRef`, `InboundMessage`, `OutboundMessage`, `Contact`, `LeadQualification`, `Decision`, `ToolCallRecord`, `HandoffSummary`, `Approval`, `AuditEvent`, `BusinessProfile`, `Slot`, `Snippet`, `QuoteDraft`… |
 | Ports | `src/agent_kit/ports/` | `typing.Protocol` definitions, all `runtime_checkable`: `ChannelGateway`, `Inbox`, `CRM`, `ERP`, `Calendar`, `KnowledgeBase`, `ConversationStore`, `Queue`, `AuditLog`, `ApprovalStore`, `Scheduler`, `Notifier`. `ports/__init__.py` groups one wired set in the `Ports` dataclass. |
-| Agent core | `src/agent_kit/agent/`, `subagents/`, `observability/` | The six-node graph, the decider, the tool registry, the hooks, the permission policy, the skills/business loaders, the subagents and the audit recorder. Depends on ports, never on adapters. |
+| Agent core | `src/agent_kit/agent/`, `subagents/`, `observability/` | The six-node graph, the decider, the tool registry, the hooks, the permission policy, the skills/business/prompt loaders, the subagents and the audit recorder. Depends on ports, never on adapters. |
 | Adapters | `src/agent_kit/adapters/` | One package per port implementation. An adapter may import `agent_kit.domain`, `agent_kit.ports` and `agent_kit.config` — never another adapter. |
 | Delivery | `src/agent_kit/gateway/`, `src/agent_kit/worker/` | FastAPI app (webhooks, `/health`, `/admin/*`) and the queue worker. |
 | Composition | `src/agent_kit/composition.py` | The only place that knows which adapter satisfies which port: `build_ports(settings)`, `prepare_ports(ports)` (startup work), `build_runtime(settings) -> (Ports, AgentService)`. |
@@ -25,6 +25,33 @@ Two processes share the same container:
 
 - `uvicorn agent_kit.gateway.main:app` — receives webhooks, enqueues, serves `/health` and `/admin/*`.
 - `python -m agent_kit.worker` — drains the queue, runs scheduled jobs, polls email, sends replies.
+
+## Business content: three folders
+
+Everything a business owner edits lives outside the Python packages, in Spanish, and
+carries no logic:
+
+| Folder | What lives there | Loaded by |
+|---|---|---|
+| `config/NEGOCIO.md` | The business file (canvas N10, CLAUDE.md-style): name, hours, services, policies, tone, what the agent may promise or escalate | `agent/skills.py::load_business_profile` → `domain/business.py` |
+| `config/skills/*.md` | Short procedures with YAML front matter and triggers (canvas N16) | `agent/skills.py::SkillLibrary` |
+| `prompts/*.md` | One instruction template per agent role (canvas N5–N9, N12–N15): `sistema`, `decidir`, `responder`, `calificar`, `agendar`, `consultar-erp`, `seguimiento`, `verificar`, `resumir-handoff` | `agent/prompts.py::PromptLibrary` |
+
+A prompt template is markdown with a YAML front matter (`name`, `description`,
+`variables`) and a body of `{{ variable }}` placeholders; dotted paths read the business
+file (`{{ negocio.tono }}`, `{{ negocio.politicas }}`). The loader rejects a placeholder
+the template does not declare, a declared variable no placeholder uses, a duplicated name
+and a missing folder, and `render` raises `PromptError` naming the template and the
+variable whenever a value is missing. `build_agent_service` loads the folder during
+startup, so a broken template stops the deployment instead of failing mid-conversation,
+and `prompts_dir(settings)` resolves `PROMPTS_DIR` next to `BUSINESS_CONFIG_DIR`.
+
+The rendering rules live in `agent/prompts.py`, never in the templates: a sequence renders
+as a bullet list, a mapping as `- key: value`, and a line whose placeholders are all empty
+disappears together with the markdown heading above it, which is how one template covers
+optional sections. No prompt text stays inline in Python either:
+`tests/unit/agent/test_prompts.py` fails when a string literal longer than 120 characters
+appears in `agent/` or `subagents/` outside a docstring.
 
 ## Architecture map (canvas M4, N1–N22) to code
 
@@ -48,17 +75,17 @@ and either the reply text (N9) or a `HandoffSummary` (N22) on the way out.
 | N2 | WhatsApp Business API / webhook (audio → transcription, image → description) | Meta path: `adapters/channels/whatsapp_meta/gateway.py::parse_inbound` (`Attachment` for audio and image); Chatwoot path: `adapters/inbox/chatwoot/gateway.py::parse_inbound` |
 | N3 | Chatwoot (inbox + AgentBot) | `adapters/inbox/chatwoot/{client,webhook,inbox,gateway}.py`, `adapters/crm/chatwoot/crm.py` |
 | N4 | Gateway + queue (signature, order per conversation, burst grouping) | `gateway/app.py` (`POST /webhooks/{channel}`, `GET /webhooks/{channel}`), `ports/queue.py`, `adapters/queue/{memory,redis}.py` |
-| N5 | Context | `agent/service.py::node_contexto`, `agent/skills.py` |
-| N6 | Decide | `agent/service.py::node_decidir`, `agent/decider.py` |
+| N5 | Context | `agent/service.py::node_contexto`, `agent/skills.py`, `agent/prompts.py` |
+| N6 | Decide | `agent/service.py::node_decidir`, `agent/decider.py`, `prompts/{sistema,decidir}.md` |
 | N7 | Tool | `agent/service.py::node_herramienta`, `agent/tools.py`, `agent/mcp_tools.py` |
 | N8 | Verify | `agent/service.py::node_verificar`, `agent/graph.py::route_after_verificar` |
-| N9 | Respond | `agent/service.py::node_responder`, `ports/channel_gateway.py::send` |
+| N9 | Respond | `agent/service.py::node_responder`, `prompts/responder.md`, `ports/channel_gateway.py::send` |
 | N10 | `NEGOCIO.md` (CLAUDE.md-style) | `config/NEGOCIO.md`, `domain/business.py`, `agent/skills.py::load_business_profile` |
 | N11 | Per-customer memory (checkpointer) | `ports/store.py`, `adapters/store/{memory,postgres}.py`, `agent/graph.py` (`checkpointer_for`, `postgres_checkpointer`) |
-| N12 | Prospector / qualifier | `subagents/qualifier.py` |
-| N13 | Scheduler | `subagents/scheduler.py`, `adapters/calendar/*` |
-| N14 | ERP consultant | `subagents/erp_consultant.py`, `adapters/erp/*` |
-| N15 | Follow-up (24 h / 3 days / 7 days) | `subagents/follow_up.py`, `ports/scheduler.py`, `worker/runtime.py` (`Worker._run_due_jobs`) |
+| N12 | Prospector / qualifier | `subagents/qualifier.py`, `prompts/calificar.md` |
+| N13 | Scheduler | `subagents/scheduler.py`, `prompts/agendar.md`, `adapters/calendar/*` |
+| N14 | ERP consultant | `subagents/erp_consultant.py`, `prompts/consultar-erp.md`, `adapters/erp/*` |
+| N15 | Follow-up (24 h / 3 days / 7 days) | `subagents/follow_up.py`, `prompts/seguimiento.md`, `ports/scheduler.py`, `worker/runtime.py` (`Worker._run_due_jobs`) |
 | N16 | Skills | `config/skills/*.md`, `agent/skills.py` |
 | N17 | Tools / MCP (Agenda, CRM, ERP, RAG, Chatwoot) | `agent/tools.py` (native tools), `agent/mcp_tools.py`, `adapters/{crm,erp,calendar,kb}/*` |
 | N18 | PRE hook | `agent/hooks.py::run_pre` |

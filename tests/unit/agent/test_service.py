@@ -550,3 +550,40 @@ async def test_follow_up_with_a_naive_scheduled_at_before_the_reply_is_sent() ->
     result = await service.handle_job(job)
 
     assert result.reply is not None
+
+
+# --- the prompt folder ------------------------------------------------------
+
+
+async def test_handoff_note_is_rendered_from_the_prompt_folder() -> None:
+    crm = MemoryCRM()
+    await crm.upsert_contact(contact(name="Ana"))
+    inbox = MemoryInbox()
+    ports = make_ports(crm=crm, inbox=inbox)
+    service, _, _ = build_service(
+        ports=ports,
+        decisions=[Decision(action="handoff", reasoning="asked for a human", delegate="sales")],
+    )
+
+    await service.handle_batch(ref(), [inbound("quiero hablar con una persona")])
+
+    note = inbox.notes[0][1]
+    assert "Conversación derivada: Ana" in note
+    assert "- Quiere: comprar una camioneta" in note
+    assert "- Motivo: requested" in note
+
+
+async def test_build_agent_service_loads_the_prompt_templates() -> None:
+    service = build_agent_service(Settings(business_config_dir="config"), make_ports())
+
+    assert service.prompts.names() == [
+        "agendar",
+        "calificar",
+        "consultar-erp",
+        "decidir",
+        "responder",
+        "resumir-handoff",
+        "seguimiento",
+        "sistema",
+        "verificar",
+    ]

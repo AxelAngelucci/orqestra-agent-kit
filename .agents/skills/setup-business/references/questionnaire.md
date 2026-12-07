@@ -25,6 +25,12 @@ Rewrite the YAML front matter and the markdown body with the answers. Keep the u
 | ¿Qué responde cuando no entiende o no puede ayudar? | `fallback_reply` |
 | ¿A qué casilla se avisa cuando hay una derivación? | `handoff_recipient` |
 
+Then review the prompts in `prompts/` with the user: open `prompts/sistema.md` and confirm the
+identity, the honesty rule and the tone (they read it aloud and adjust words). Show the other
+files (`decidir.md`, `responder.md`, `calificar.md`, `agendar.md`, `consultar-erp.md`,
+`seguimiento.md`, `verificar.md`, `resumir-handoff.md`) and explain that they are the words the
+agent uses with the model; ask if anything sounds wrong for the business.
+
 Then ask for the procedures in `config/skills/*.md` (qualify a lead, build a quote, reschedule an appointment, handoff, follow-up) and adjust the examples to the business.
 
 ## Section B — Channels (`.env`)
@@ -62,6 +68,7 @@ Explain: `memory` = works now with demo data, nothing to connect. Real integrati
 | ¿Dónde se guarda la memoria del agente? (nada por ahora / Postgres) | `STORE_ADAPTER` (`memory` or `postgres`) |
 | ¿Cuántas horas después escribe el seguimiento a un lead que no contestó? | `FOLLOW_UP_SCHEDULE_HOURS` (default `[24, 72, 168]`) |
 | ¿Dónde se guardan los documentos del negocio? | `BUSINESS_CONFIG_DIR` (default `config`) |
+| ¿Dónde viven los prompts del sistema? | `PROMPTS_DIR` (default `prompts`, al lado de la carpeta del negocio) |
 
 ## Section D — AI model, external tools and infrastructure (`.env`)
 

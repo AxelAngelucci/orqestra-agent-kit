@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from tests.unit.agent.support import (
 )
 
 from agent_kit.agent.decider import DecisionContext, LLMDecider, ReplyComposer
+from agent_kit.agent.prompts import PromptLibrary
 from agent_kit.agent.skills import SkillLibrary
 from agent_kit.config import Settings
 from agent_kit.domain import Contact, Decision, InboundMessage, OutboundMessage
@@ -200,3 +202,57 @@ def test_valid_actions_are_accepted(action: str) -> None:
     )
 
     assert decision.action == action
+
+
+# --- the prompt folder ------------------------------------------------------
+
+
+def test_system_prompt_is_rendered_from_the_prompt_folder() -> None:
+    decider = LLMDecider(Settings(), model=StructuredFakeChatModel(responses=[]))
+
+    system = str(decider.build_prompt(state_with([]), context())[0].content)
+
+    assert "Si te preguntan si sos un bot, respondé con honestidad" in system
+    assert "use_tool" in system
+
+
+def test_reply_prompt_carries_the_responder_and_verifier_templates() -> None:
+    from agent_kit.domain import ToolCallRecord, ToolStatus
+
+    decider = LLMDecider(Settings(), model=StructuredFakeChatModel(responses=[]))
+    state = state_with([])
+    state["tool_call"] = ToolCallRecord(
+        tool="erp_stock", args={"product": "camioneta"}, status=ToolStatus.ERROR
+    )
+    state["verification"] = {"status": "reintentar", "reason": "falta la cantidad"}
+
+    system = str(decider.build_reply_prompt(state, context())[0].content)
+
+    assert "Nada de listas con viñetas" in system
+    assert "La herramienta erp_stock no devolvió un dato usable" in system
+    assert "falta la cantidad" in system
+
+
+def test_an_injected_library_replaces_the_wording(tmp_path: Path) -> None:
+    library = library_with(tmp_path, "sistema", "Honestidad", "Transparencia total")
+    decider = LLMDecider(Settings(), model=StructuredFakeChatModel(responses=[]), prompts=library)
+
+    system = str(decider.build_prompt(state_with([]), context())[0].content)
+
+    assert "Transparencia total" in system
+    assert "## Honestidad" not in system
+
+
+def library_with(tmp_path: Path, name: str, old: str, new: str) -> PromptLibrary:
+    """A copy of the shipped templates with one string replaced."""
+    import shutil
+
+    from agent_kit.agent.prompts import PromptLibrary
+
+    target = tmp_path / "prompts"
+    shutil.copytree(Path("prompts"), target)
+    path = target / f"{name}.md"
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    return PromptLibrary.load(target)

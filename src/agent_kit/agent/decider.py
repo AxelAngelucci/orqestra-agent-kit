@@ -2,7 +2,9 @@
 
 Two implementations exist: :class:`LLMDecider` for deployments and scripted deciders
 in tests. Both satisfy :class:`Decider`; a decider that also satisfies
-:class:`ReplyComposer` writes the final reply after a tool call.
+:class:`ReplyComposer` writes the final reply after a tool call. The prompt text lives
+in ``prompts/`` (``sistema.md``, ``decidir.md``, ``responder.md``, ``verificar.md``) and
+this module only fills its variables.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel
 
+from agent_kit.agent.prompts import PromptLibrary, business_variables, default_prompts
 from agent_kit.agent.skills import Skill
 from agent_kit.agent.state import Estado
 from agent_kit.config import Settings
@@ -28,19 +31,6 @@ from agent_kit.domain import (
     Message,
     OutboundMessage,
 )
-
-_SYSTEM_HEADER = """You are the assistant of the business described below. You answer the
-customer, using only the facts in the business file and in the tool results.
-
-Rules:
-- Answer in the customer's language, following the business tone exactly.
-- Never promise anything the business file does not authorise; hand off instead.
-- Use one tool per turn and only when it is needed to answer with real data.
-- Reply with the structured schema: `action` is `use_tool`, `respond` or `handoff`.
-- `use_tool` requires `tool` (one of the tools listed) and `tool_args`.
-- `respond` requires `reply`, written as the message the customer will read.
-- `handoff` sets `delegate` and explains in `reasoning` why a human must take over.
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,9 +108,23 @@ def _to_decision(payload: Any) -> Decision:
 class LLMDecider:
     """Decides with a chat model constrained to the :class:`Decision` schema."""
 
-    def __init__(self, settings: Settings, *, model: BaseChatModel | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        model: BaseChatModel | None = None,
+        prompts: PromptLibrary | None = None,
+    ) -> None:
         self._settings = settings
         self._model = model
+        self._prompts = prompts
+
+    @property
+    def prompts(self) -> PromptLibrary:
+        """The prompt templates, loaded from ``prompts/`` when none were injected."""
+        if self._prompts is None:
+            self._prompts = default_prompts()
+        return self._prompts
 
     # --- prompt -----------------------------------------------------------
 
@@ -130,55 +134,50 @@ class LLMDecider:
 
     def build_reply_prompt(self, state: Estado, context: DecisionContext) -> list[BaseMessage]:
         """Assemble the prompt that writes the final reply after a tool call."""
-        parts = [self._system_prompt(context), "Write only the reply for the customer."]
-        tool_call = state.get("tool_call")
-        if tool_call is not None and tool_call.result is not None:
-            parts.append(f"Tool result of `{tool_call.tool}`: {tool_call.result}")
-        verification = state.get("verification")
-        if verification is not None and verification.get("status") == "reintentar":
-            parts.append(f"The tool did not produce a usable answer: {verification.get('reason')}")
-        return [
-            SystemMessage(content="\n\n".join(parts)),
-            *self._transcript(state),
-            HumanMessage(content="Write the reply now, following the business tone."),
+        sections = [
+            self._system_prompt(context),
+            self.prompts.render("responder", **self._reply_variables(state, context)),
         ]
+        return [
+            SystemMessage(content="\n\n".join(section for section in sections if section)),
+            *self._transcript(state),
+        ]
+
+    def _reply_variables(self, state: Estado, context: DecisionContext) -> dict[str, Any]:
+        """The values ``responder.md`` (and ``verificar.md``) need for this turn."""
+        tool_call = state.get("tool_call")
+        result = ""
+        verification_block = ""
+        if tool_call is not None and tool_call.result is not None:
+            result = f"`{tool_call.tool}` devolvió: {tool_call.result}"
+        verification = state.get("verification")
+        if (
+            tool_call is not None
+            and verification is not None
+            and verification.get("status") == "reintentar"
+        ):
+            verification_block = self.prompts.render(
+                "verificar",
+                herramienta=tool_call.tool,
+                motivo=str(verification.get("reason") or ""),
+            )
+        return {
+            "negocio": business_variables(context.business),
+            "resultado_herramienta": result,
+            "verificacion": verification_block,
+        }
 
     def _system_prompt(self, context: DecisionContext) -> str:
         sections = [
-            _SYSTEM_HEADER,
-            "# Business file (config/NEGOCIO.md)",
-            context.business.raw_markdown,
+            self.prompts.render("sistema", negocio=business_variables(context.business)),
+            self.prompts.render(
+                "decidir",
+                herramientas=dict(context.tools) if context.tools else "",
+                procedimientos="\n\n".join(skill.prompt_block for skill in context.skills),
+                lead=_qualification_block(context.qualification),
+                cliente=_customer_block(context.contact),
+            ),
         ]
-        if context.business.tone:
-            sections.append(f"# Tone\n{context.business.tone}")
-        if context.skills:
-            sections.append(
-                "# Procedures for this conversation\n"
-                + "\n\n".join(skill.prompt_block for skill in context.skills)
-            )
-        if context.tools:
-            catalogue = "\n".join(
-                f"- {name}: {text}" for name, text in sorted(context.tools.items())
-            )
-            sections.append(f"# Tools\n{catalogue}")
-        qualification = context.qualification
-        if qualification is not None:
-            criteria = qualification.criteria
-            sections.append(
-                "# Lead so far\n"
-                f"score: {qualification.score} ({qualification.temperature.value}); "
-                f"stage: {qualification.suggested_stage}; "
-                f"need: {criteria.need or 'unknown'}; "
-                f"budget: {criteria.budget or 'unknown'}; "
-                f"urgency: {criteria.urgency or 'unknown'}; "
-                f"decision maker: {criteria.decision_maker or 'unknown'}"
-            )
-        if context.contact is not None:
-            sections.append(
-                "# Customer\n"
-                f"name: {context.contact.name}; stage: {context.contact.stage}; "
-                f"labels: {', '.join(context.contact.labels) or 'none'}"
-            )
         return "\n\n".join(section for section in sections if section.strip())
 
     @staticmethod
@@ -231,6 +230,31 @@ class LLMDecider:
 
 def _handoff(reason: str) -> Decision:
     return Decision(action="handoff", reasoning=reason, delegate="human")
+
+
+def _qualification_block(qualification: LeadQualification | None) -> str:
+    """One line with the lead known so far, or an empty value when there is none."""
+    if qualification is None:
+        return ""
+    criteria = qualification.criteria
+    return (
+        f"score: {qualification.score} ({qualification.temperature.value}); "
+        f"stage: {qualification.suggested_stage}; "
+        f"need: {criteria.need or 'unknown'}; "
+        f"budget: {criteria.budget or 'unknown'}; "
+        f"urgency: {criteria.urgency or 'unknown'}; "
+        f"decision maker: {criteria.decision_maker or 'unknown'}"
+    )
+
+
+def _customer_block(contact: Contact | None) -> str:
+    """One line with the CRM contact, or an empty value when there is none."""
+    if contact is None:
+        return ""
+    return (
+        f"name: {contact.name}; stage: {contact.stage}; "
+        f"labels: {', '.join(contact.labels) or 'none'}"
+    )
 
 
 def fallback_reply(business: BusinessProfile) -> str:

@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from agent_kit.agent.prompts import PromptLibrary, default_prompts
 from agent_kit.agent.skills import fold
 from agent_kit.domain import Slot
 from agent_kit.ports import Calendar
@@ -35,8 +36,16 @@ class SlotQuery:
 class AppointmentScheduler:
     """Turns free-text preferences into concrete options from the calendar."""
 
-    def __init__(self, calendar: Calendar) -> None:
+    def __init__(self, calendar: Calendar, *, prompts: PromptLibrary | None = None) -> None:
         self._calendar = calendar
+        self._prompts = prompts
+
+    @property
+    def prompts(self) -> PromptLibrary:
+        """The prompt templates, loaded from ``prompts/`` when none were injected."""
+        if self._prompts is None:
+            self._prompts = default_prompts()
+        return self._prompts
 
     async def free_slots(self, query: SlotQuery) -> list[Slot]:
         """Every free slot for ``query``, ordered by start."""
@@ -70,14 +79,16 @@ class AppointmentScheduler:
             return slot.start.hour >= 12
         return True
 
-    @staticmethod
-    def describe(slots: Sequence[Slot]) -> str:
-        """Format slots as the list a human would read in the chat."""
-        return "\n".join(
+    def describe(self, slots: Sequence[Slot]) -> str:
+        """Render the option list the model reads, from ``prompts/agendar.md``."""
+        if not slots:
+            return ""
+        options = "\n".join(
             f"- {slot.start.strftime('%d/%m')} a las {slot.start.strftime('%H:%M')} "
             f"({slot.service})"
             for slot in slots
         )
+        return self.prompts.render("agendar", servicio=slots[0].service, opciones=options)
 
 
 __all__ = ["AppointmentScheduler", "SlotQuery"]

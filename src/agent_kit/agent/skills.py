@@ -16,6 +16,7 @@ from typing import Any
 
 import yaml
 
+from agent_kit.agent.prompts import PromptLibrary, default_prompts, prompts_dir
 from agent_kit.config import Settings
 from agent_kit.domain.business import BusinessProfile
 
@@ -177,6 +178,8 @@ class Content:
 
     business: BusinessProfile
     skills: SkillLibrary
+    #: The prompt templates (``prompts/*.md``) the agent renders at runtime.
+    prompts: PromptLibrary = field(default_factory=default_prompts)
 
 
 def load_business_profile(path: str | Path, *, default_timezone: str = "UTC") -> BusinessProfile:
@@ -194,10 +197,15 @@ def load_business_profile(path: str | Path, *, default_timezone: str = "UTC") ->
 
 
 def load_content(settings: Settings) -> Content:
-    """Load the business profile and the skills from ``settings.business_config_dir``.
+    """Load the business profile, the skills and the prompts from ``settings``.
+
+    The business profile and the skills come from ``settings.business_config_dir``;
+    the prompts live in ``prompts_dir(settings)``, by default the ``prompts/`` folder
+    next to it.
 
     Raises:
         FileNotFoundError: when ``NEGOCIO.md`` is missing.
+        PromptError: when the prompts folder is missing or a template is invalid.
     """
     base = Path(settings.business_config_dir)
     business_path = base / "NEGOCIO.md"
@@ -206,6 +214,7 @@ def load_content(settings: Settings) -> Content:
     return Content(
         business=load_business_profile(business_path, default_timezone=settings.business_timezone),
         skills=SkillLibrary.from_directory(base / "skills"),
+        prompts=PromptLibrary.load(prompts_dir(settings)),
     )
 
 

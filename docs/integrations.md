@@ -189,6 +189,63 @@ as the native tools, registered as `<server>__<tool>` and matched by that name i
   separator never matches an MCP name, so `crm_*` does not whitelist `crm__delete_all`.
 - Default is `MCP_SERVERS=[]`: no client is created and no network call is made.
 
+## Prompt templates
+
+Everything the agent says to a model lives in `prompts/`, one markdown file per role.
+Editing one is a content change, not a code change:
+
+| Template | Role it drives |
+|---|---|
+| `sistema.md` | Identity, tone, business rules, what it may promise or escalate, and the honesty rule ("si te preguntan si sos un bot, respondé con honestidad y ofrecé pasar a una persona") |
+| `decidir.md` | The structured decision: `use_tool`, `respond`, `handoff` |
+| `responder.md` | How the final message is written |
+| `calificar.md` | Lead qualification (intention, criteria, score, temperature) |
+| `agendar.md` | Appointment scheduling from free text |
+| `consultar-erp.md` | Stock, price, order and balance answers, always naming the data source |
+| `seguimiento.md` | The 24 h / 3 d / 7 d follow-up ladder (the step messages live in its front matter) |
+| `verificar.md` | What to do when a tool result is not usable |
+| `resumir-handoff.md` | The handoff summary the salesperson reads |
+
+A template is YAML front matter plus a body:
+
+```markdown
+---
+name: consultar-erp
+description: Cómo responder stock, precios, pedidos y saldos con el dato del ERP y su fuente.
+variables:
+  - consulta
+  - objeto
+  - dato
+  - fuente
+---
+
+Dato del sistema para {{ objeto }}: {{ dato }}
+Fuente: {{ fuente }}
+```
+
+Rules the loader enforces (`agent/prompts.py`):
+
+- `name` must match the file name, `description` is required and `variables` lists every
+  placeholder the body uses — no more, no less — so the folder cannot drift.
+- Placeholders use dotted paths for the business file: `negocio.nombre`, `negocio.tono`,
+  `negocio.politicas`, `negocio.servicios`, `negocio.puede_prometer`, `negocio.deriva`,
+  `negocio.horarios`, `negocio.archivo`… (`agent/prompts.py::business_variables` lists them
+  all with their exact names).
+- A sequence value renders as a bullet list, a mapping as `- key: value`, and a line whose
+  placeholders are all empty disappears with the heading above it. That is how a template
+  covers sections that only exist sometimes; never write conditionals in a template.
+- `render(name, **variables)` raises `PromptError` naming the template and the variable when
+  a value is missing, and also when the template is unknown.
+
+To add a template: create `prompts/<nombre>.md` with the front matter above, then render it
+from the component that needs it (`service = PromptLibrary.load(prompts_dir(settings))` gives
+it to `build_agent_service`; a test in `tests/unit/agent/test_prompts.py` renders every
+shipped template with realistic values).
+
+`PROMPTS_DIR` defaults to `prompts` next to `BUSINESS_CONFIG_DIR`, and the folder is loaded
+once by `build_agent_service`: a broken template stops the deployment at startup, and a
+change needs the worker (and the API) restarted to take effect.
+
 ## Adding an adapter
 
 1. Pick the port and implement its protocol (`@runtime_checkable`, so

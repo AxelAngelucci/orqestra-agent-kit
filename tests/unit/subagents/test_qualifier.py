@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from langchain_core.runnables import RunnableLambda
+from pydantic import Field
 from tests.unit.agent.support import BUSINESS, StructuredFakeChatModel
 
 from agent_kit.subagents.qualifier import (
@@ -93,3 +97,33 @@ async def test_qualifier_without_a_model_uses_heuristics() -> None:
 
     assert qualification.criteria.need
     assert qualification.suggested_stage in {"new", "qualifying", "qualified"}
+
+
+class PromptRecorder(StructuredFakeChatModel):
+    """A fake model that keeps the prompt it was asked to answer."""
+
+    inputs: list[Any] = Field(default_factory=list)
+
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
+        del schema, kwargs
+
+        def build(messages: Any) -> Any:
+            self.inputs.append(messages)
+            return self.payload
+
+        return RunnableLambda(build)
+
+
+async def test_the_qualification_prompt_comes_from_the_prompt_folder() -> None:
+    payload = QualificationModel(
+        intention="comprar una camioneta", score=80, suggested_stage="qualified"
+    )
+    model = PromptRecorder(responses=[], payload=payload)
+    qualifier = Qualifier(model=model)
+
+    await qualifier.qualify(HOT_TRANSCRIPT, BUSINESS)
+
+    prompt = str(model.inputs[0])
+    assert "Puntaje" in prompt
+    assert BUSINESS.name in prompt
+    assert HOT_TRANSCRIPT in prompt

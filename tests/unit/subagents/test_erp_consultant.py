@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 from tests.contract.support import MemoryERP
 
+from agent_kit.agent.prompts import PromptLibrary
 from agent_kit.subagents.erp_consultant import ERPConsultant
 
 
@@ -64,3 +65,12 @@ async def test_out_of_stock_is_reported_as_such() -> None:
 async def test_unknown_product_propagates_the_port_error(consultant: ERPConsultant) -> None:
     with pytest.raises(LookupError, match="unknown product"):
         await consultant.stock("tractor")
+
+
+async def test_the_answer_block_comes_from_the_prompt_folder(consultant: ERPConsultant) -> None:
+    consultant = ERPConsultant(consultant._erp, prompts=PromptLibrary.load("prompts"))
+
+    answer = await consultant.stock("camioneta")
+
+    assert "Fuente: erp.stock" in answer.text
+    assert "No inventes stock, precios, estados de pedido ni saldos." in answer.text
